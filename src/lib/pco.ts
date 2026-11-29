@@ -420,7 +420,15 @@ export async function addSongToPlan(
       keyId = null; // still add the song; the key can be picked in Planning Center
     }
   }
+  // Without a title Planning Center names the item "New Item"; use the song's own title.
+  let title: string | undefined;
+  try {
+    title = (await pco<{ data: Resource<{ title: string }> }>(`/songs/${song.songId}`)).data.attributes.title || undefined;
+  } catch {
+    title = undefined;
+  }
   const attrs = {
+    ...(title ? { title } : {}),
     song_id: song.songId,
     ...(song.arrangementId ? { arrangement_id: song.arrangementId } : {}),
     ...(keyId ? { key_id: keyId } : {}),
@@ -437,7 +445,7 @@ export async function addSongToPlan(
       body: JSON.stringify({
         data: {
           type: "Item",
-          attributes: {},
+          attributes: title ? { title } : {},
           relationships: {
             song: rel("Song", song.songId),
             ...(song.arrangementId ? { arrangement: rel("Arrangement", song.arrangementId) } : {}),
