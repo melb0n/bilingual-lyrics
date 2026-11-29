@@ -4,38 +4,13 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import Header from "@/components/Header";
 import { friendlyError } from "@/lib/errors";
-import { detectLang } from "@/lib/lang";
-import { parseSong } from "@/lib/parse";
+import { pcoToSong as toSong } from "@/lib/pcoSong";
 import type { PcoLibraryPage, PcoSongForImport } from "@/lib/pco";
-import { DEFAULT_STYLE, LANG_NAMES, newId, type Lang, type Song, type SongSummary } from "@/lib/types";
+import { LANG_NAMES, type Lang, type SongSummary } from "@/lib/types";
 import { canEdit, useMe } from "@/lib/useMe";
 
 type PcoListSong = PcoLibraryPage["songs"][number];
 type Result = { title: string; ok: boolean; message: string; id?: string };
-
-/** Turn a Planning Center song (chord chart or lyrics) into a site song. */
-function toSong(p: PcoSongForImport, langChoice: Lang | "auto", linesPerSlide: number): Song | null {
-  if (!p.text.trim()) return null;
-  const lang: Lang = langChoice === "auto" ? (detectLang(p.text.replace(/\[[^\]]*\]/g, "")) ?? "en") : langChoice;
-  const parsed = parseSong(p.text, lang, linesPerSlide);
-  if (!parsed.sections.length) return null;
-  const now = new Date().toISOString();
-  return {
-    id: newId(),
-    title: p.title,
-    artist: p.author ?? undefined,
-    key: p.key || parsed.key,
-    bpm: p.bpm ? String(p.bpm) : parsed.bpm,
-    timeSignature: p.meter || parsed.timeSignature,
-    sourceLang: lang,
-    sections: parsed.sections,
-    style: { ...DEFAULT_STYLE },
-    pco: p.arrangementId
-      ? { songId: p.songId, arrangementId: p.arrangementId, url: `https://services.planningcenteronline.com/songs/${p.songId}`, importedAt: now }
-      : undefined,
-    updatedAt: now,
-  };
-}
 
 export default function ImportPage() {
   const me = useMe();

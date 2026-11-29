@@ -120,7 +120,7 @@ function NavLink({ href, children }: { href: string; children: React.ReactNode }
     <Link
       href={href}
       aria-current={active ? "page" : undefined}
-      className={`rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors ${
+      className={`rounded-lg px-1.5 py-1.5 text-sm font-medium transition-colors sm:px-2.5 ${
         active ? "bg-surface-2 text-foreground" : "text-muted hover:bg-surface-2 hover:text-foreground"
       }`}
     >
@@ -135,14 +135,15 @@ export default function Header({ children }: { children?: React.ReactNode }) {
   return (
     <header className="no-print sticky top-0 z-40 border-b border-border bg-surface/85 backdrop-blur supports-[backdrop-filter]:bg-surface/70">
       <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-2 gap-y-2 px-4 sm:gap-x-4 py-2.5">
-        <Link href="/" className="flex items-center gap-2 font-semibold tracking-tight" title="Back to the song list">
+        <Link href="/" className="hidden items-center gap-2 font-semibold tracking-tight min-[400px]:flex" title="Back to the song list">
           <span aria-hidden className="grid h-7 w-7 place-items-center rounded-lg bg-accent text-[13px] font-bold text-[var(--accent-fg)]">
             ♪
           </span>
           <span className="hidden sm:inline">Bilingual Lyrics</span>
         </Link>
-        <nav aria-label="Main" className="flex items-center gap-1">
+        <nav aria-label="Main" className="flex items-center gap-0.5 sm:gap-1">
           <NavLink href="/">Songs</NavLink>
+          {me && <NavLink href="/plans">Plans</NavLink>}
           {isAdmin(me) && me?.mode === "pco" && <NavLink href="/team">Team</NavLink>}
         </nav>
         <div className="ml-auto flex flex-wrap items-center gap-1.5 sm:gap-2">

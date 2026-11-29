@@ -302,3 +302,100 @@ export async function songForImport(songId: string, arrangementId?: string): Pro
     key: a?.chord_chart_key ?? null,
   };
 }
+
+// ---------- Plans (service orders) ----------
+
+export interface PcoPlan {
+  id: string;
+  serviceTypeId: string;
+  serviceTypeName: string;
+  title: string | null;
+  seriesTitle: string | null;
+  dates: string;
+  sortDate: string;
+  itemsCount: number;
+  url: string;
+}
+
+export interface PcoPlanItem {
+  id: string;
+  type: "song" | "header" | "media" | "item";
+  title: string;
+  /** Length in seconds. */
+  length: number | null;
+  description: string | null;
+  songId: string | null;
+  arrangementId: string | null;
+  arrangementName: string | null;
+  /** The key chosen for this service, e.g. "G" (from the arrangement's Keys). */
+  key: string | null;
+}
+
+type Rel = { data: { id: string; type: string } | null } | undefined;
+
+/** Upcoming (or recent) plans across every service type, soonest first (most recent first for past). */
+export async function listPlans(when: "future" | "past", perType = 6): Promise<PcoPlan[]> {
+  const types = await pco<{ data: Resource<{ name: string }>[] }>("/service_types?per_page=50");
+  const lists = await Promise.all(
+    types.data.map(async (t) => {
+      const order = when === "future" ? "sort_date" : "-sort_date";
+      const r = await pco<{
+        data: Resource<{
+          title: string | null;
+          series_title: string | null;
+          dates: string;
+          sort_date: string;
+          items_count: number;
+          planning_center_url: string;
+        }>[];
+      }>(`/service_types/${t.id}/plans?filter=${when}&order=${order}&per_page=${perType}`);
+      return r.data.map((p) => ({
+        id: p.id,
+        serviceTypeId: t.id,
+        serviceTypeName: t.attributes.name,
+        title: p.attributes.title,
+        seriesTitle: p.attributes.series_title,
+        dates: p.attributes.dates,
+        sortDate: p.attributes.sort_date,
+        itemsCount: p.attributes.items_count,
+        url: p.attributes.planning_center_url,
+      }));
+    }),
+  );
+  const all = lists.flat();
+  return all.sort((a, b) => (when === "future" ? a.sortDate.localeCompare(b.sortDate) : b.sortDate.localeCompare(a.sortDate)));
+}
+
+/** A plan's items in order, with each song's arrangement and chosen key. */
+export async function planItems(serviceTypeId: string, planId: string): Promise<PcoPlanItem[]> {
+  const r = await pco<{
+    data: (Resource<{
+      title: string;
+      item_type: string;
+      length: number | null;
+      description: string | null;
+      key_name: string | null;
+      sequence: number;
+    }> & { relationships?: { song?: Rel; arrangement?: Rel; key?: Rel } })[];
+    included?: Resource<{ name?: string | null; starting_key?: string | null }>[];
+  }>(`/service_types/${serviceTypeId}/plans/${planId}/items?include=arrangement,key&per_page=100`);
+  const included = new Map((r.included ?? []).map((x) => [`${x.type}:${x.id}`, x.attributes]));
+  const ref = (rel: Rel) => (rel?.data ? included.get(`${rel.data.type}:${rel.data.id}`) : undefined);
+  return r.data
+    .sort((a, b) => a.attributes.sequence - b.attributes.sequence)
+    .map((i) => {
+      const type = (["song", "header", "media"].includes(i.attributes.item_type) ? i.attributes.item_type : "item") as PcoPlanItem["type"];
+      const key = ref(i.relationships?.key);
+      return {
+        id: i.id,
+        type,
+        title: i.attributes.title,
+        length: i.attributes.length,
+        description: i.attributes.description,
+        songId: i.relationships?.song?.data?.id ?? null,
+        arrangementId: i.relationships?.arrangement?.data?.id ?? null,
+        arrangementName: ref(i.relationships?.arrangement)?.name ?? null,
+        key: i.attributes.key_name || key?.starting_key || key?.name || null,
+      };
+    });
+}
