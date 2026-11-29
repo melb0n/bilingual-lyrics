@@ -50,7 +50,7 @@ export async function POST(req: Request) {
     if (fields.chord_chart_key) {
       // Plans pick from the arrangement's Keys, so add the song's key there too.
       try {
-        if (await ensureKey(songId, arrangementId, fields.chord_chart_key)) done.push(`Added key ${fields.chord_chart_key} for plans`);
+        if ((await ensureKey(songId, arrangementId, fields.chord_chart_key)).added) done.push(`Added key ${fields.chord_chart_key} for plans`);
       } catch (e) {
         warnings.push(`Couldn't add the key to the arrangement's key list (${e instanceof Error ? e.message : "error"}); add it in Planning Center.`);
       }

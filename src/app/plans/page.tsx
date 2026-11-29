@@ -6,8 +6,9 @@ import Header from "@/components/Header";
 import { ChordsBadge, TranslationStatus } from "@/components/SongBadges";
 import { friendlyError } from "@/lib/errors";
 import type { PcoPlan, PcoPlanItem, PcoSongForImport } from "@/lib/pco";
+import { sendSongToPco } from "@/lib/pcoSend";
 import { pcoToSong } from "@/lib/pcoSong";
-import type { SongSummary } from "@/lib/types";
+import type { Song, SongSummary } from "@/lib/types";
 import { canEdit, useMe } from "@/lib/useMe";
 
 type When = "future" | "past";
@@ -26,6 +27,170 @@ function minutes(sec: number | null) {
 const sameKey = (a?: string | null, b?: string | null) =>
   (a ?? "").replace(/\s+/g, "").toLowerCase() === (b ?? "").replace(/\s+/g, "").toLowerCase();
 
+async function loadSong(id: string): Promise<Song> {
+  const res = await fetch(`/api/songs/${id}`);
+  if (!res.ok) throw new Error(`Couldn't load the song (${res.status})`);
+  return (await res.json()) as Song;
+}
+
+async function saveSong(song: Song) {
+  const res = await fetch(`/api/songs/${song.id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(song),
+  });
+  if (!res.ok) throw new Error(`Sent, but couldn't save the link on the site (${res.status})`);
+}
+
+/** Send a site song to Planning Center and remember the link on the site. */
+async function sendAndLink(song: Song, pcoSongId: string | null, arrangementId: string | null, onStep: (s: string) => void) {
+  const data = await sendSongToPco(song, pcoSongId, arrangementId, undefined, onStep);
+  const pco = { songId: data.songId, arrangementId: data.arrangementId, url: data.url, sentAt: new Date().toISOString() };
+  await saveSong({ ...song, pco });
+  return { ...data, pco };
+}
+
+/** Pick a site song and where it goes in the plan, then add it in Planning Center. */
+function AddSongForm({
+  plan,
+  items,
+  local,
+  onAdded,
+}: {
+  plan: PcoPlan;
+  items: PcoPlanItem[];
+  local: SongSummary[];
+  onAdded: (pcoSongId: string, siteId: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [chosen, setChosen] = useState<SongSummary | null>(null);
+  const lastSong = [...items].reverse().find((i) => i.type === "song");
+  const [after, setAfter] = useState<string>(lastSong?.id ?? items[items.length - 1]?.id ?? "");
+  const [sendToo, setSendToo] = useState(true);
+  const [busy, setBusy] = useState("");
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const matches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    return local
+      .filter((s) => [s.title, s.translatedTitle, s.artist].some((t) => t?.toLowerCase().includes(q)))
+      .sort((a, b) => a.title.localeCompare(b.title))
+      .slice(0, 8);
+  }, [query, local]);
+
+  async function add() {
+    if (!chosen) return;
+    setMessage(null);
+    try {
+      setBusy("Loading the song…");
+      const song = await loadSong(chosen.id);
+      let link = song.pco;
+      if (!link || sendToo) {
+        // Not in Planning Center yet (creates it), or send the latest files and chord chart first.
+        const sent = await sendAndLink(song, link?.songId ?? null, link?.arrangementId ?? null, setBusy);
+        link = sent.pco;
+      }
+      setBusy("Adding it to the plan…");
+      const res = await fetch(`/api/pco/plans/${plan.serviceTypeId}/${plan.id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ songId: link.songId, arrangementId: link.arrangementId, key: song.key ?? null, afterItemId: after || null }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(friendlyError(data.error, res.status));
+      setMessage({ ok: true, text: data.warning ? `Added “${song.title}”. ${data.warning}` : `Added “${song.title}” to the plan.` });
+      setChosen(null);
+      setQuery("");
+      onAdded(link.songId, song.id);
+    } catch (e) {
+      setMessage({ ok: false, text: (e as Error).message });
+    } finally {
+      setBusy("");
+    }
+  }
+
+  return (
+    <div className="space-y-3 border-t border-border bg-surface-2/40 px-4 py-3">
+      <div className="text-[11px] font-semibold uppercase tracking-wide text-muted">Add a song to this plan</div>
+      <div className="grid gap-3 sm:grid-cols-[1fr_1fr]">
+        <div className="relative">
+          <label className="label" htmlFor={`add-${plan.id}`}>
+            Song from the site
+          </label>
+          {chosen ? (
+            <div className="flex items-center gap-2 rounded-lg border border-accent bg-surface px-3 py-2 text-sm">
+              <span className="min-w-0 flex-1 truncate font-medium">{chosen.title}</span>
+              {chosen.key && <span className="font-mono text-xs font-semibold">{chosen.key}</span>}
+              <button type="button" className="text-xs text-muted hover:text-foreground" onClick={() => setChosen(null)} aria-label="Choose another song">
+                ✕
+              </button>
+            </div>
+          ) : (
+            <>
+              <input
+                id={`add-${plan.id}`}
+                className="input"
+                placeholder="Search title or artist…"
+                value={query}
+                autoComplete="off"
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              {matches.length > 0 && (
+                <ul className="absolute z-20 mt-1 w-full overflow-hidden rounded-lg border border-border bg-surface shadow-[var(--shadow-lg)]">
+                  {matches.map((m) => (
+                    <li key={m.id}>
+                      <button
+                        type="button"
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-surface-2"
+                        onClick={() => {
+                          setChosen(m);
+                          setQuery("");
+                        }}
+                      >
+                        <span className="min-w-0 flex-1 truncate">
+                          {m.title}
+                          {m.translatedTitle && <span className="text-muted"> · {m.translatedTitle}</span>}
+                        </span>
+                        {!m.pcoSongId && <span className="shrink-0 text-[10px] text-muted">new in PCO</span>}
+                        {m.key && <span className="shrink-0 font-mono text-xs font-semibold">{m.key}</span>}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {query.trim() && matches.length === 0 && <p className="mt-1 text-xs text-muted">No site songs match.</p>}
+            </>
+          )}
+        </div>
+        <div>
+          <label className="label" htmlFor={`after-${plan.id}`}>
+            Place it
+          </label>
+          <select id={`after-${plan.id}`} className="input" value={after} onChange={(e) => setAfter(e.target.value)}>
+            <option value="">At the end</option>
+            {items.map((i) => (
+              <option key={i.id} value={i.id}>
+                After {i.type === "header" ? `── ${i.title} ──` : i.title}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+      <label className="flex items-center gap-2 text-xs text-muted">
+        <input type="checkbox" checked={sendToo} onChange={(e) => setSendToo(e.target.checked)} />
+        Also send the latest .pro, PDFs and chord chart (always done for songs not in Planning Center yet)
+      </label>
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="button" className="btn btn-primary btn-sm" disabled={!chosen || Boolean(busy)} onClick={add}>
+          {busy || "Add to plan"}
+        </button>
+        {message && <span className={`text-xs ${message.ok ? "text-success" : "text-red-600"}`}>{message.text}</span>}
+      </div>
+    </div>
+  );
+}
+
 export default function PlansPage() {
   const me = useMe();
   const editor = canEdit(me);
@@ -36,6 +201,7 @@ export default function PlansPage() {
   const [items, setItems] = useState<Record<string, ItemsState>>({});
   const [local, setLocal] = useState<SongSummary[]>([]);
   const [importing, setImporting] = useState<Record<string, string>>({});
+  const [sending, setSending] = useState<Record<string, { busy: boolean; text: string; ok?: boolean }>>({});
 
   useEffect(() => {
     fetch("/api/songs")
@@ -95,6 +261,21 @@ export default function PlansPage() {
     return (item: PcoPlanItem) =>
       (item.songId && byId.get(item.songId)) || byTitle.get(item.title.trim().toLowerCase()) || null;
   }, [local]);
+
+  /** Send the site's version of a plan song to the song and arrangement used in this plan. */
+  async function sendItem(plan: PcoPlan, item: PcoPlanItem, site: SongSummary) {
+    const set = (v: { busy: boolean; text: string; ok?: boolean }) => setSending((s) => ({ ...s, [item.id]: v }));
+    set({ busy: true, text: "Loading…" });
+    try {
+      const song = await loadSong(site.id);
+      const out = await sendAndLink(song, item.songId, item.arrangementId, (step) => set({ busy: true, text: step }));
+      setLocal((l) => l.map((s) => (s.id === site.id ? { ...s, pcoSongId: out.songId } : s)));
+      set({ busy: false, ok: true, text: out.warnings.length ? `Sent ✓ ${out.warnings.join(" ")}` : "Sent ✓" });
+      loadItems(plan); // the key list may have changed
+    } catch (e) {
+      set({ busy: false, ok: false, text: `⚠ ${(e as Error).message}` });
+    }
+  }
 
   async function importSong(item: PcoPlanItem) {
     if (!item.songId) return;
@@ -260,6 +441,9 @@ export default function PlansPage() {
                                 <div className="truncate text-xs text-muted">
                                   {[item.arrangementName, keyDiffers ? `site key ${site!.key}` : null].filter(Boolean).join(" · ") || " "}
                                 </div>
+                                {sending[item.id] && !sending[item.id].busy && (
+                                  <div className={`text-xs ${sending[item.id].ok ? "text-success" : "text-red-600"}`}>{sending[item.id].text}</div>
+                                )}
                               </div>
                               <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                                 {site ? (
@@ -270,6 +454,17 @@ export default function PlansPage() {
                                       <span className="rounded-full bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-muted">No chords</span>
                                     )}
                                     <TranslationStatus s={site} />
+                                    {editor && item.songId && (
+                                      <button
+                                        type="button"
+                                        className="btn btn-sm"
+                                        disabled={sending[item.id]?.busy}
+                                        title="Send this song's .pro, PDFs, chord chart and key to the arrangement used in this plan"
+                                        onClick={() => sendItem(p, item, site)}
+                                      >
+                                        {sending[item.id]?.busy ? sending[item.id].text : "Send to Planning Center"}
+                                      </button>
+                                    )}
                                   </>
                                 ) : status ? (
                                   <span className={`text-xs ${status.startsWith("⚠") ? "text-red-600" : "text-muted"}`}>{status}</span>
@@ -285,6 +480,17 @@ export default function PlansPage() {
                           );
                         })}
                       </ol>
+                    )}
+                    {editor && state?.items && (
+                      <AddSongForm
+                        plan={p}
+                        items={state.items}
+                        local={local}
+                        onAdded={(pcoSongId, siteId) => {
+                          setLocal((l) => l.map((s) => (s.id === siteId ? { ...s, pcoSongId } : s)));
+                          loadItems(p);
+                        }}
+                      />
                     )}
                     <div className="flex justify-end border-t border-border px-4 py-2">
                       <a href={p.url} target="_blank" rel="noreferrer" className="text-xs font-medium text-accent hover:underline">

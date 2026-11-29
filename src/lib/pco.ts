@@ -139,18 +139,19 @@ export async function saveArrangement(songId: string, arrangementId: string | nu
 
 /**
  * Make sure the arrangement has a Key with this starting key: those are what a plan's "Choose a key" lists
- * (the arrangement's chord-chart key alone doesn't show up there). Returns true if one was added.
+ * (the arrangement's chord-chart key alone doesn't show up there). Returns its id and whether it was added.
  */
-export async function ensureKey(songId: string, arrangementId: string, key: string): Promise<boolean> {
+export async function ensureKey(songId: string, arrangementId: string, key: string): Promise<{ id: string; added: boolean }> {
   const base = `/songs/${songId}/arrangements/${arrangementId}/keys`;
   const norm = (k: string | null | undefined) => (k ?? "").replace(/\s+/g, "").toLowerCase();
   const existing = await pco<{ data: Resource<{ name: string | null; starting_key: string | null }>[] }>(`${base}?per_page=100`);
-  if (existing.data.some((k) => norm(k.attributes.starting_key) === norm(key))) return false;
-  await pco(base, {
+  const found = existing.data.find((k) => norm(k.attributes.starting_key) === norm(key));
+  if (found) return { id: found.id, added: false };
+  const r = await pco<{ data: Resource<unknown> }>(base, {
     method: "POST",
     body: JSON.stringify({ data: { type: "Key", attributes: { name: key, starting_key: key } } }),
   });
-  return true;
+  return { id: r.data.id, added: true };
 }
 
 /** Upload a file to Planning Center's file service; returns the upload identifier. */
@@ -398,4 +399,69 @@ export async function planItems(serviceTypeId: string, planId: string): Promise<
         key: i.attributes.key_name || key?.starting_key || key?.name || null,
       };
     });
+}
+
+/**
+ * Add a song to a plan (with its arrangement and key), placed after `afterItemId` or at the end.
+ * Returns a warning if it was added but couldn't be moved into place.
+ */
+export async function addSongToPlan(
+  serviceTypeId: string,
+  planId: string,
+  song: { songId: string; arrangementId: string | null; key?: string | null },
+  afterItemId?: string | null,
+): Promise<{ itemId: string; warning: string | null }> {
+  const base = `/service_types/${serviceTypeId}/plans/${planId}`;
+  let keyId: string | null = null;
+  if (song.key && song.arrangementId) {
+    try {
+      keyId = (await ensureKey(song.songId, song.arrangementId, song.key)).id;
+    } catch {
+      keyId = null; // still add the song; the key can be picked in Planning Center
+    }
+  }
+  const attrs = {
+    song_id: song.songId,
+    ...(song.arrangementId ? { arrangement_id: song.arrangementId } : {}),
+    ...(keyId ? { key_id: keyId } : {}),
+  };
+  let created: { data: Resource<unknown> };
+  try {
+    created = await pco(`${base}/items`, { method: "POST", body: JSON.stringify({ data: { type: "Item", attributes: attrs } }) });
+  } catch (e) {
+    if (e instanceof PcoError && [401, 403, 429].includes(e.status)) throw e;
+    // Some accounts want the links as JSON:API relationships instead of *_id attributes.
+    const rel = (type: string, id: string | null | undefined) => (id ? { data: { type, id } } : undefined);
+    created = await pco(`${base}/items`, {
+      method: "POST",
+      body: JSON.stringify({
+        data: {
+          type: "Item",
+          attributes: {},
+          relationships: {
+            song: rel("Song", song.songId),
+            ...(song.arrangementId ? { arrangement: rel("Arrangement", song.arrangementId) } : {}),
+            ...(keyId ? { key: rel("Key", keyId) } : {}),
+          },
+        },
+      }),
+    });
+  }
+  const itemId = created.data.id;
+  if (!afterItemId) return { itemId, warning: null };
+
+  // New items go to the end; move it to just after the chosen item.
+  try {
+    const order = (await planItems(serviceTypeId, planId)).map((i) => i.id).filter((id) => id !== itemId);
+    const at = order.indexOf(afterItemId);
+    if (at === -1) return { itemId, warning: null };
+    order.splice(at + 1, 0, itemId);
+    await pco(`${base}/item_reorder`, {
+      method: "POST",
+      body: JSON.stringify({ data: { type: "PlanItemReorder", attributes: { sequence: order } } }),
+    });
+    return { itemId, warning: null };
+  } catch {
+    return { itemId, warning: "Added at the end of the plan; drag it into place in Planning Center." };
+  }
 }

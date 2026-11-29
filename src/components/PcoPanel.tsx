@@ -2,20 +2,11 @@
 
 import { useEffect, useState } from "react";
 import type { PcoSong } from "@/lib/pco";
-import { toPcoChordChart } from "@/lib/chordpro";
-import { playOrder } from "@/lib/repeats";
+import { sendSongToPco, songHasChords } from "@/lib/pcoSend";
 import { friendlyError } from "@/lib/errors";
 import type { Song } from "@/lib/types";
 
 type Status = { connected: boolean; organization?: string; reason?: string } | null;
-
-const safeName = (t: string) => t.replace(/[\\/:*?"<>|]/g, "").trim() || "Song";
-
-function toBase64(bytes: Uint8Array): string {
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-}
 
 interface Props {
   song: Song;
@@ -36,7 +27,7 @@ export default function PcoPanel({ song, onSent, onClose }: Props) {
   const [error, setError] = useState("");
   const [result, setResult] = useState<{ url: string; done: string[]; warnings: string[] } | null>(null);
 
-  const hasChords = song.sections.some((s) => s.slides.some((sl) => sl.chords && Object.values(sl.chords).some(Boolean)));
+  const hasChords = songHasChords(song);
 
   async function search(q = query) {
     if (!q.trim()) return;
@@ -77,39 +68,13 @@ export default function PcoPanel({ song, onSent, onClose }: Props) {
     setError("");
     setResult(null);
     try {
-      const files: { name: string; contentType: string; base64: string }[] = [];
-      const base = `${safeName(song.title)} - Bilingual`;
-      if (send.pro) {
-        setBusy("Building the .pro file…");
-        const { exportPro } = await import("@/lib/pro");
-        files.push({ name: `${base}.pro`, contentType: "application/octet-stream", base64: toBase64(exportPro(song)) });
-      }
-      if (send.lyricPdf || send.chordPdf) {
-        setBusy("Making PDFs…");
-        const { songPdf } = await import("@/lib/pdf");
-        if (send.lyricPdf) files.push({ name: `${base} - Lyrics.pdf`, contentType: "application/pdf", base64: toBase64(await songPdf(song, false)) });
-        if (send.chordPdf && hasChords)
-          files.push({ name: `${base} - Chords.pdf`, contentType: "application/pdf", base64: toBase64(await songPdf(song, true)) });
-      }
-      setBusy("Sending to Planning Center…");
-      const res = await fetch("/api/pco/send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          pcoSongId: target === "new" ? null : target,
-          arrangementId: target === "new" || arrangement === "new" ? null : arrangement,
-          newSong: target === "new" ? { title: song.title, author: song.artist } : undefined,
-          details: send.details ? { bpm: song.bpm, meter: song.timeSignature, key: song.key } : undefined,
-          chordChart: send.chart ? toPcoChordChart(song) : undefined,
-          sequence: send.chart && song.order?.length ? playOrder(song).map((s) => s.name) : undefined,
-          files,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const partial = Array.isArray(data.done) && data.done.length ? ` (Done before the error: ${data.done.join(", ")}.)` : "";
-        throw new Error(friendlyError(data.error, res.status) + partial);
-      }
+      const data = await sendSongToPco(
+        song,
+        target === "new" ? null : target,
+        target === "new" || arrangement === "new" ? null : arrangement,
+        send,
+        setBusy,
+      );
       setResult(data);
       onSent({ songId: data.songId, arrangementId: data.arrangementId, url: data.url, sentAt: new Date().toISOString() });
       setTarget(data.songId);
