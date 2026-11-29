@@ -1,5 +1,6 @@
 "use client";
 
+import { SongSkeleton } from "@/components/Skeleton";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
@@ -149,7 +150,7 @@ function Editor() {
   }
 
   if (loadError) return <p className="p-6">{loadError}</p>;
-  if (!song) return <p className="p-6 text-muted">Loading…</p>;
+  if (!song) return <SongSkeleton />;
 
   const selectedSlide =
     song.sections.flatMap((s) => s.slides).find((s) => s.id === selected) ?? song.sections[0]?.slides[0];
@@ -391,7 +392,7 @@ function Editor() {
 
 export default function EditorPage() {
   return (
-    <Suspense fallback={<p className="p-6 text-muted">Loading…</p>}>
+    <Suspense fallback={<SongSkeleton />}>
       <Editor />
     </Suspense>
   );

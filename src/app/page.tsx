@@ -1,5 +1,6 @@
 "use client";
 
+import { LibrarySkeleton } from "@/components/Skeleton";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import Header from "@/components/Header";
@@ -297,7 +298,7 @@ export default function Library() {
         )}
 
         {error && <p className="text-sm text-red-600">{error}</p>}
-        {songs === null && !error && <p className="text-muted">Loading…</p>}
+        {songs === null && !error && <LibrarySkeleton />}
         {songs && filtered.length === 0 && (
           <div className="card text-center text-muted">
             {songs.length === 0 ? (

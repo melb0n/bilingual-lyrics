@@ -1,5 +1,6 @@
 "use client";
 
+import { PlanItemsSkeleton, PlansSkeleton } from "@/components/Skeleton";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Header from "@/components/Header";
@@ -399,7 +400,7 @@ export default function PlansPage() {
         </div>
 
         {error && <p className="rounded-lg bg-red-500/10 p-3 text-sm text-red-600">{error}</p>}
-        {plans === null && !error && <p className="text-muted">Loading plans…</p>}
+        {plans === null && !error && <PlansSkeleton />}
         {plans && plans.length === 0 && (
           <div className="card text-center text-muted">No {when === "future" ? "upcoming" : "past"} plans in Planning Center.</div>
         )}
@@ -446,7 +447,7 @@ export default function PlansPage() {
 
                 {isOpen && (
                   <div className="border-t border-border">
-                    {state?.loading && <p className="px-4 py-3 text-sm text-muted">Loading the order of service…</p>}
+                    {state?.loading && !state.items && <PlanItemsSkeleton rows={Math.min(Math.max(p.itemsCount, 3), 8)} />}
                     {state?.error && <p className="px-4 py-3 text-sm text-red-600">{state.error}</p>}
                     {state?.items && state.items.length === 0 && <p className="px-4 py-3 text-sm text-muted">This plan has no items yet.</p>}
                     {state?.items && state.items.length > 0 && (
