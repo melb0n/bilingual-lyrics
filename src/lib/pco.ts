@@ -137,6 +137,22 @@ export async function saveArrangement(songId: string, arrangementId: string | nu
   return r.data.id;
 }
 
+/**
+ * Make sure the arrangement has a Key with this starting key: those are what a plan's "Choose a key" lists
+ * (the arrangement's chord-chart key alone doesn't show up there). Returns true if one was added.
+ */
+export async function ensureKey(songId: string, arrangementId: string, key: string): Promise<boolean> {
+  const base = `/songs/${songId}/arrangements/${arrangementId}/keys`;
+  const norm = (k: string | null | undefined) => (k ?? "").replace(/\s+/g, "").toLowerCase();
+  const existing = await pco<{ data: Resource<{ name: string | null; starting_key: string | null }>[] }>(`${base}?per_page=100`);
+  if (existing.data.some((k) => norm(k.attributes.starting_key) === norm(key))) return false;
+  await pco(base, {
+    method: "POST",
+    body: JSON.stringify({ data: { type: "Key", attributes: { name: key, starting_key: key } } }),
+  });
+  return true;
+}
+
 /** Upload a file to Planning Center's file service; returns the upload identifier. */
 async function upload(filename: string, bytes: Uint8Array, contentType: string): Promise<string> {
   const form = new FormData();

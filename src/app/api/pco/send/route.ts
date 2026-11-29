@@ -1,6 +1,6 @@
 import { requireRole } from "@/lib/authz";
 import { NextResponse } from "next/server";
-import { attachFile, createSong, PcoError, saveArrangement, songUrl, type ArrangementFields } from "@/lib/pco";
+import { attachFile, createSong, ensureKey, PcoError, saveArrangement, songUrl, type ArrangementFields } from "@/lib/pco";
 
 export const runtime = "nodejs";
 
@@ -47,6 +47,14 @@ export async function POST(req: Request) {
     done.push(body.arrangementId ? "Updated the arrangement" : "Created a \"Bilingual\" arrangement");
     if (fields.chord_chart) done.push("Chord chart");
     if (fields.bpm || fields.meter || fields.chord_chart_key) done.push("Key / BPM / time signature");
+    if (fields.chord_chart_key) {
+      // Plans pick from the arrangement's Keys, so add the song's key there too.
+      try {
+        if (await ensureKey(songId, arrangementId, fields.chord_chart_key)) done.push(`Added key ${fields.chord_chart_key} for plans`);
+      } catch (e) {
+        warnings.push(`Couldn't add the key to the arrangement's key list (${e instanceof Error ? e.message : "error"}); add it in Planning Center.`);
+      }
+    }
 
     for (const f of files) {
       const w = await attachFile(songId, arrangementId, f.name, f.bytes, f.contentType || "application/octet-stream");
