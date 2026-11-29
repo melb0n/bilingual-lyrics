@@ -151,3 +151,30 @@ export function SongSkeleton() {
     </>
   );
 }
+
+/** Team table rows: person (name and email), role menu, last active, remove button. */
+export function TeamRowsSkeleton({ rows = 4 }: { rows?: number }) {
+  return (
+    <>
+      {Array.from({ length: rows }, (_, i) => (
+        <tr key={i} aria-hidden>
+          <td className="px-4 py-2.5">
+            <div className="space-y-1.5">
+              <Bone className={`h-4 ${["w-36", "w-28", "w-40", "w-32"][i % 4]}`} />
+              <Bone className={`h-3 ${["w-44", "w-36", "w-48", "w-40"][i % 4]}`} />
+            </div>
+          </td>
+          <td className="px-3 py-2.5">
+            <Bone className="h-8 w-24 rounded-lg" />
+          </td>
+          <td className="px-3 py-2.5">
+            <Bone className="h-3.5 w-20" />
+          </td>
+          <td className="px-4 py-2.5">
+            <Bone className="ml-auto h-7 w-16 rounded-lg" />
+          </td>
+        </tr>
+      ))}
+    </>
+  );
+}

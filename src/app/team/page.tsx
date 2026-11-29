@@ -1,5 +1,6 @@
 "use client";
 
+import { TeamRowsSkeleton } from "@/components/Skeleton";
 import { useCallback, useEffect, useState } from "react";
 import Header from "@/components/Header";
 import { friendlyError } from "@/lib/errors";
@@ -17,7 +18,7 @@ interface Person {
 const ROLES: Role[] = ["admin", "editor", "viewer"];
 const DESCRIPTIONS: Record<Role, string> = {
   admin: "Everything an Editor can do, plus manage people and roles, the Planning Center connection, and settings.",
-  editor: "Create and edit songs, use AI translation and chord tools, download .pro files, and send songs to Planning Center.",
+  editor: "Create, edit and translate songs, use the chord tools, download .pro files, and send songs and plans to Planning Center.",
   viewer: "See every song, print lyric and chord sheets, and download .pro files. Can't change anything.",
 };
 
@@ -138,7 +139,12 @@ export default function TeamPage() {
         {error && <p className="text-sm text-red-600">{error}</p>}
         {note && <p className="text-sm text-green-700 dark:text-green-400">{note}</p>}
 
-        <div className="card overflow-x-auto p-0">
+        <div className="card overflow-x-auto p-0" aria-busy={people === null}>
+          {people === null && (
+            <span role="status" className="sr-only">
+              Loading the team…
+            </span>
+          )}
           <table className="w-full min-w-[680px] text-sm">
             <thead className="border-b border-border text-left text-xs uppercase tracking-wide text-muted">
               <tr>
@@ -149,13 +155,7 @@ export default function TeamPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {people === null && (
-                <tr>
-                  <td colSpan={4} className="px-4 py-3 text-muted">
-                    Loading…
-                  </td>
-                </tr>
-              )}
+              {people === null && <TeamRowsSkeleton />}
               {people?.map((p) => (
                 <tr key={p.id}>
                   <td className="px-4 py-2">
