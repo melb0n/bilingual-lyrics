@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireRole } from "@/lib/authz";
-import { addSongToPlan, PcoError, planItems } from "@/lib/pco";
+import { addSongToPlan, PcoError, planItems, removePlanItem } from "@/lib/pco";
 
 export const runtime = "nodejs";
 
@@ -50,6 +50,24 @@ export async function POST(req: Request, { params }: { params: Promise<{ service
       body.afterItemId ?? null,
     );
     return NextResponse.json(out);
+  } catch (e) {
+    if (e instanceof PcoError) return NextResponse.json({ error: e.message }, { status: e.status });
+    throw e;
+  }
+}
+
+/** Remove an item from this plan: ?itemId=… (the song stays in Planning Center's song library). */
+export async function DELETE(req: Request, { params }: { params: Promise<{ serviceTypeId: string; planId: string }> }) {
+  const allowed = await requireRole(req, "editor");
+  if (allowed instanceof NextResponse) return allowed;
+  const { serviceTypeId, planId } = await params;
+  const itemId = new URL(req.url).searchParams.get("itemId") ?? "";
+  if (![serviceTypeId, planId, itemId].every((v) => /^\d{1,20}$/.test(v))) {
+    return NextResponse.json({ error: "Invalid plan item." }, { status: 400 });
+  }
+  try {
+    await removePlanItem(serviceTypeId, planId, itemId);
+    return NextResponse.json({ ok: true });
   } catch (e) {
     if (e instanceof PcoError) return NextResponse.json({ error: e.message }, { status: e.status });
     throw e;

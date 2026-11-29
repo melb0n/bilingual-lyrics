@@ -66,6 +66,8 @@ function AddSongForm({
   const [chosen, setChosen] = useState<SongSummary | null>(null);
   const lastSong = [...items].reverse().find((i) => i.type === "song");
   const [after, setAfter] = useState<string>(lastSong?.id ?? items[items.length - 1]?.id ?? "");
+  // If the chosen item was removed from the plan, fall back to the end.
+  const afterId = items.some((i) => i.id === after) ? after : "";
   const [sendToo, setSendToo] = useState(true);
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
@@ -95,7 +97,7 @@ function AddSongForm({
       const res = await fetch(`/api/pco/plans/${plan.serviceTypeId}/${plan.id}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ songId: link.songId, arrangementId: link.arrangementId, key: song.key ?? null, afterItemId: after || null }),
+        body: JSON.stringify({ songId: link.songId, arrangementId: link.arrangementId, key: song.key ?? null, afterItemId: afterId || null }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(friendlyError(data.error, res.status));
@@ -167,7 +169,7 @@ function AddSongForm({
           <label className="label" htmlFor={`after-${plan.id}`}>
             Place it
           </label>
-          <select id={`after-${plan.id}`} className="input" value={after} onChange={(e) => setAfter(e.target.value)}>
+          <select id={`after-${plan.id}`} className="input" value={afterId} onChange={(e) => setAfter(e.target.value)}>
             <option value="">At the end</option>
             {items.map((i) => (
               <option key={i.id} value={i.id}>
@@ -272,6 +274,27 @@ export default function PlansPage() {
       setLocal((l) => l.map((s) => (s.id === site.id ? { ...s, pcoSongId: out.songId } : s)));
       set({ busy: false, ok: true, text: out.warnings.length ? `Sent ✓ ${out.warnings.join(" ")}` : "Sent ✓" });
       loadItems(plan); // the key list may have changed
+    } catch (e) {
+      set({ busy: false, ok: false, text: `⚠ ${(e as Error).message}` });
+    }
+  }
+
+  /** Take a song out of this plan (it stays in Planning Center's song library and on the site). */
+  async function removeItem(plan: PcoPlan, item: PcoPlanItem) {
+    if (!confirm(`Remove “${item.title}” from the ${plan.dates} plan?\n\nThe song stays in Planning Center's song library and on this site.`)) return;
+    const set = (v: { busy: boolean; text: string; ok?: boolean }) => setSending((s) => ({ ...s, [item.id]: v }));
+    set({ busy: true, text: "Removing…" });
+    try {
+      const res = await fetch(`/api/pco/plans/${plan.serviceTypeId}/${plan.id}?itemId=${item.id}`, { method: "DELETE" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(friendlyError(data.error, res.status));
+      const k = planKey(plan);
+      setItems((s) => ({ ...s, [k]: { items: s[k]?.items?.filter((i) => i.id !== item.id) } }));
+      setSending((s) => {
+        const n = { ...s };
+        delete n[item.id];
+        return n;
+      });
     } catch (e) {
       set({ busy: false, ok: false, text: `⚠ ${(e as Error).message}` });
     }
@@ -474,6 +497,27 @@ export default function PlansPage() {
                                   </button>
                                 ) : (
                                   <span className="rounded-full bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-muted">Not on site</span>
+                                )}
+                                {editor && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-sm px-1.5 hover:text-red-600"
+                                    disabled={sending[item.id]?.busy}
+                                    title="Remove from this plan"
+                                    aria-label={`Remove ${item.title} from this plan`}
+                                    onClick={() => removeItem(p, item)}
+                                  >
+                                    <svg viewBox="0 0 16 16" aria-hidden className="h-4 w-4">
+                                      <path
+                                        d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M7 7v4M9 7v4"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        strokeWidth="1.3"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                      />
+                                    </svg>
+                                  </button>
                                 )}
                               </div>
                             </li>

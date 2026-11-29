@@ -465,3 +465,8 @@ export async function addSongToPlan(
     return { itemId, warning: "Added at the end of the plan; drag it into place in Planning Center." };
   }
 }
+
+/** Remove one item (e.g. a song) from a plan. The song itself stays in the song library. */
+export async function removePlanItem(serviceTypeId: string, planId: string, itemId: string): Promise<void> {
+  await pco(`/service_types/${serviceTypeId}/plans/${planId}/items/${itemId}`, { method: "DELETE" });
+}
