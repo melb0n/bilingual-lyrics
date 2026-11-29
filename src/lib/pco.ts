@@ -456,10 +456,7 @@ export async function addSongToPlan(
     const at = order.indexOf(afterItemId);
     if (at === -1) return { itemId, warning: null };
     order.splice(at + 1, 0, itemId);
-    await pco(`${base}/item_reorder`, {
-      method: "POST",
-      body: JSON.stringify({ data: { type: "PlanItemReorder", attributes: { sequence: order } } }),
-    });
+    await reorderPlanItems(serviceTypeId, planId, order);
     return { itemId, warning: null };
   } catch {
     return { itemId, warning: "Added at the end of the plan; drag it into place in Planning Center." };
@@ -469,4 +466,12 @@ export async function addSongToPlan(
 /** Remove one item (e.g. a song) from a plan. The song itself stays in the song library. */
 export async function removePlanItem(serviceTypeId: string, planId: string, itemId: string): Promise<void> {
   await pco(`/service_types/${serviceTypeId}/plans/${planId}/items/${itemId}`, { method: "DELETE" });
+}
+
+/** Put a plan's items in this order (every item id, first to last). */
+export async function reorderPlanItems(serviceTypeId: string, planId: string, order: string[]): Promise<void> {
+  await pco(`/service_types/${serviceTypeId}/plans/${planId}/item_reorder`, {
+    method: "POST",
+    body: JSON.stringify({ data: { type: "PlanItemReorder", attributes: { sequence: order } } }),
+  });
 }

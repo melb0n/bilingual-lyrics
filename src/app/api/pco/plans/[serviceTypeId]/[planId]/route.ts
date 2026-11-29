@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireRole } from "@/lib/authz";
-import { addSongToPlan, PcoError, planItems, removePlanItem } from "@/lib/pco";
+import { addSongToPlan, PcoError, planItems, removePlanItem, reorderPlanItems } from "@/lib/pco";
 
 export const runtime = "nodejs";
 
@@ -67,6 +67,26 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ servi
   }
   try {
     await removePlanItem(serviceTypeId, planId, itemId);
+    return NextResponse.json({ ok: true });
+  } catch (e) {
+    if (e instanceof PcoError) return NextResponse.json({ error: e.message }, { status: e.status });
+    throw e;
+  }
+}
+
+/** Reorder this plan's items: { order: [itemId, …] } with every item, first to last. */
+export async function PATCH(req: Request, { params }: { params: Promise<{ serviceTypeId: string; planId: string }> }) {
+  const allowed = await requireRole(req, "editor");
+  if (allowed instanceof NextResponse) return allowed;
+  const { serviceTypeId, planId } = await params;
+  const body = (await req.json().catch(() => null)) as { order?: unknown } | null;
+  const order = Array.isArray(body?.order) ? (body!.order as unknown[]) : [];
+  const isId = (v: unknown): v is string => typeof v === "string" && /^\d{1,20}$/.test(v);
+  if (!isId(serviceTypeId) || !isId(planId) || order.length === 0 || order.length > 300 || !order.every(isId) || new Set(order).size !== order.length) {
+    return NextResponse.json({ error: "Invalid order." }, { status: 400 });
+  }
+  try {
+    await reorderPlanItems(serviceTypeId, planId, order);
     return NextResponse.json({ ok: true });
   } catch (e) {
     if (e instanceof PcoError) return NextResponse.json({ error: e.message }, { status: e.status });

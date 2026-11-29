@@ -203,6 +203,7 @@ export default function PlansPage() {
   const [items, setItems] = useState<Record<string, ItemsState>>({});
   const [local, setLocal] = useState<SongSummary[]>([]);
   const [importing, setImporting] = useState<Record<string, string>>({});
+  const [ordering, setOrdering] = useState<Record<string, { busy: boolean; error?: string }>>({});
   const [sending, setSending] = useState<Record<string, { busy: boolean; text: string; ok?: boolean }>>({});
 
   useEffect(() => {
@@ -276,6 +277,34 @@ export default function PlansPage() {
       loadItems(plan); // the key list may have changed
     } catch (e) {
       set({ busy: false, ok: false, text: `⚠ ${(e as Error).message}` });
+    }
+  }
+
+  /** Move a plan item one place up or down and save the new order in Planning Center. */
+  async function moveItem(plan: PcoPlan, item: PcoPlanItem, delta: -1 | 1) {
+    const k = planKey(plan);
+    const before = items[k]?.items;
+    if (!before) return;
+    const from = before.findIndex((i) => i.id === item.id);
+    const to = from + delta;
+    if (from === -1 || to < 0 || to >= before.length) return;
+    const next = [...before];
+    [next[from], next[to]] = [next[to], next[from]];
+    setItems((s) => ({ ...s, [k]: { items: next } }));
+    setOrdering((s) => ({ ...s, [k]: { busy: true } }));
+    try {
+      const res = await fetch(`/api/pco/plans/${plan.serviceTypeId}/${plan.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ order: next.map((i) => i.id) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(friendlyError(data.error, res.status));
+      setOrdering((s) => ({ ...s, [k]: { busy: false } }));
+    } catch (e) {
+      // Put it back the way Planning Center has it.
+      setItems((s) => ({ ...s, [k]: { items: before } }));
+      setOrdering((s) => ({ ...s, [k]: { busy: false, error: `Couldn't save the new order: ${(e as Error).message}` } }));
     }
   }
 
@@ -443,6 +472,29 @@ export default function PlansPage() {
                           const keyDiffers = site?.key && item.key && !sameKey(site.key, item.key);
                           return (
                             <li key={item.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2.5">
+                              {editor && (
+                                <div className="-ml-2 flex shrink-0 flex-col" role="group" aria-label={`Move ${item.title}`}>
+                                  {([-1, 1] as const).map((d) => {
+                                    const at = state.items!.findIndex((i) => i.id === item.id);
+                                    const edge = d === -1 ? at === 0 : at === state.items!.length - 1;
+                                    return (
+                                      <button
+                                        key={d}
+                                        type="button"
+                                        className="grid h-5 w-6 place-items-center rounded text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-30 disabled:hover:bg-transparent"
+                                        disabled={edge || ordering[k]?.busy}
+                                        title={d === -1 ? "Move up" : "Move down"}
+                                        aria-label={`Move ${item.title} ${d === -1 ? "up" : "down"}`}
+                                        onClick={() => moveItem(p, item, d)}
+                                      >
+                                        <svg viewBox="0 0 12 12" aria-hidden className={`h-3 w-3 ${d === 1 ? "rotate-180" : ""}`}>
+                                          <path d="M2.5 7.5 6 4l3.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                                        </svg>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
                               <div className="min-w-0 flex-1 basis-48">
                                 <div className="flex items-center gap-2">
                                   {site ? (
@@ -524,6 +576,11 @@ export default function PlansPage() {
                           );
                         })}
                       </ol>
+                    )}
+                    {(ordering[k]?.busy || ordering[k]?.error) && (
+                      <p className={`border-t border-border px-4 py-2 text-xs ${ordering[k]?.error ? "text-red-600" : "text-muted"}`}>
+                        {ordering[k]?.error ?? "Saving the new order…"}
+                      </p>
                     )}
                     {editor && state?.items && (
                       <AddSongForm
