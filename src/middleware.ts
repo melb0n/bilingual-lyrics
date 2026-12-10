@@ -33,5 +33,5 @@ export async function middleware(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!login|api/login|api/logout|api/auth/|api/me|_next/static|_next/image|favicon.ico).*)"],
+  matcher: ["/((?!login|s/|api/public/|api/login|api/logout|api/auth/|api/me|_next/static|_next/image|favicon.ico).*)"],
 };

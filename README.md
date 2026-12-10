@@ -228,3 +228,10 @@ with it. It comes with no warranty.
 The ProPresenter file-format definitions in `src/lib/pro/schema.json` come from
 github.com/greyshirtguy/ProPresenter7-Proto and keep their own MIT license
 (`src/lib/pro/PROTO_LICENSE`).
+
+## Music Stand links
+
+On **Plans**, editors can click **Share** on a service to copy a public Music Stand link for that service type
+(for example Sunday Service). Anyone with the link can view the set, chords and lyrics without signing in.
+It always shows the current service: that day's service until the day ends (Eastern time, or set
+`CHURCH_TIME_ZONE`), then the next one. **Reset link** makes a new link and stops the old one working.

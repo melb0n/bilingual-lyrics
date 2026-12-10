@@ -5,11 +5,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bone } from "@/components/Skeleton";
 import { chordSegments, chordedText } from "@/lib/chordpro";
 import { friendlyError } from "@/lib/errors";
-import type { PcoPlan, PcoPlanItem, PcoSongForImport } from "@/lib/pco";
-import { pcoToSong } from "@/lib/pcoSong";
+import type { PcoPlan } from "@/lib/pco";
+import type { StandData, StandSong } from "@/lib/standTypes";
 import { playOrder } from "@/lib/repeats";
 import { keyDistance, transposeChord, transposeKey, usesFlats } from "@/lib/transpose";
-import { otherLang, type Lang, type Section, type Song, type SongSummary } from "@/lib/types";
+import { otherLang, type Lang, type Section, type Song } from "@/lib/types";
 
 /* ----------------------------- Preferences ----------------------------- */
 
@@ -48,13 +48,6 @@ function savePrefs(p: Prefs) {
 
 /* ------------------------------ Song data ------------------------------ */
 
-interface StandSong {
-  item: PcoPlanItem;
-  song: Song | null;
-  /** "site": the site's bilingual song; "pco": Planning Center's chart; "none": nothing to show. */
-  source: "site" | "pco" | "none";
-  error?: string;
-}
 
 /** Short labels for the song order: Verse 1 → V1, Chorus → C, Coro 2 → C2, Bridge → B. */
 function shortName(name: string): string {
@@ -222,7 +215,7 @@ function Toggle({ label, on, onChange }: { label: string; on: boolean; onChange:
 }
 
 /** The Music Stand for one plan: chord charts for every song, in the keys chosen for the service. */
-export default function MusicStand({ serviceTypeId, planId }: { serviceTypeId: string; planId: string }) {
+export default function MusicStand({ endpoint, shared = false }: { endpoint: string; shared?: boolean }) {
   const [plan, setPlan] = useState<PcoPlan | null>(null);
   const [songs, setSongs] = useState<StandSong[] | null>(null);
   const [error, setError] = useState("");
@@ -240,53 +233,22 @@ export default function MusicStand({ serviceTypeId, planId }: { serviceTypeId: s
       return next;
     });
 
-  // Load the plan, then each song: the site's version when there is one, else Planning Center's chart.
+  // Load the plan and its songs (the site's version when there is one, else Planning Center's chart).
   useEffect(() => {
-    (async () => {
-      try {
-        const [planRes, localRes] = await Promise.all([
-          fetch(`/api/pco/plans/${serviceTypeId}/${planId}?with=plan`),
-          fetch("/api/songs"),
-        ]);
-        const data = await planRes.json().catch(() => ({}));
-        if (!planRes.ok) throw new Error(friendlyError(data.error, planRes.status));
-        const local: SongSummary[] = localRes.ok ? await localRes.json() : [];
-        setPlan(data.plan as PcoPlan);
-        const items = (data.items as PcoPlanItem[]).filter((i) => i.type === "song");
-        const byId = new Map(local.filter((s) => s.pcoSongId).map((s) => [s.pcoSongId!, s]));
-        const byTitle = new Map(local.map((s) => [s.title.trim().toLowerCase(), s]));
-        const loaded = await Promise.all(
-          items.map(async (item): Promise<StandSong> => {
-            const site = (item.songId && byId.get(item.songId)) || byTitle.get(item.title.trim().toLowerCase());
-            try {
-              if (site) {
-                const r = await fetch(`/api/songs/${site.id}`);
-                if (r.ok) return { item, song: (await r.json()) as Song, source: "site" };
-              }
-              if (item.songId) {
-                const q = new URLSearchParams({ songId: item.songId, ...(item.arrangementId ? { arrangementId: item.arrangementId } : {}) });
-                const r = await fetch(`/api/pco/import?${q}`);
-                const d = await r.json().catch(() => ({}));
-                if (!r.ok) throw new Error(friendlyError(d.error, r.status));
-                const song = pcoToSong(d as PcoSongForImport, "auto", 4);
-                return song ? { item, song, source: "pco" } : { item, song: null, source: "none" };
-              }
-              return { item, song: null, source: "none" };
-            } catch (e) {
-              return { item, song: null, source: "none", error: (e as Error).message };
-            }
-          }),
-        );
+    fetch(endpoint, { cache: "no-store" })
+      .then(async (r) => {
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(friendlyError(data.error, r.status));
+        const { plan, songs: loaded } = data as StandData;
+        setPlan(plan);
         setSongs(loaded);
         // Start each song in the key chosen for this service.
         const start: Record<string, number> = {};
         for (const s of loaded) if (s.song?.key && s.item.key) start[s.item.id] = keyDistance(s.song.key, s.item.key);
         setOffsets(start);
-      } catch (e) {
-        setError((e as Error).message);
-      }
-    })();
-  }, [serviceTypeId, planId]);
+      })
+      .catch((e) => setError((e as Error).message));
+  }, [endpoint]);
 
   const current = songs?.[index] ?? null;
   const go = useCallback(
@@ -368,9 +330,11 @@ export default function MusicStand({ serviceTypeId, planId }: { serviceTypeId: s
   if (error) {
     return (
       <main className="mx-auto max-w-xl space-y-3 px-4 py-10">
-        <Link href="/plans" className="text-sm text-muted hover:text-foreground">
-          ← Plans
-        </Link>
+        {!shared && (
+          <Link href="/plans" className="text-sm text-muted hover:text-foreground">
+            ← Plans
+          </Link>
+        )}
         <p className="rounded-lg bg-red-500/10 p-3 text-sm text-red-600">{error}</p>
       </main>
     );
@@ -380,9 +344,11 @@ export default function MusicStand({ serviceTypeId, planId }: { serviceTypeId: s
     <div className={`${theme} flex h-dvh flex-col bg-background text-foreground`}>
       {/* Top bar */}
       <header className="flex flex-wrap items-center gap-2 border-b border-border bg-surface px-3 py-2 sm:px-4">
-        <Link href="/plans" className="shrink-0 text-sm text-muted hover:text-foreground" title="Back to Plans">
-          ← <span className="hidden sm:inline">Plans</span>
-        </Link>
+        {!shared && (
+          <Link href="/plans" className="shrink-0 text-sm text-muted hover:text-foreground" title="Back to Plans">
+            ← <span className="hidden sm:inline">Plans</span>
+          </Link>
+        )}
         <div className="min-w-0 flex-1">
           {plan ? (
             <>
@@ -520,7 +486,7 @@ export default function MusicStand({ serviceTypeId, planId }: { serviceTypeId: s
               {current?.item.arrangementName && (
                 <span className="rounded-full bg-surface-2 px-2 py-0.5 text-muted">Arrangement: {current.item.arrangementName}</span>
               )}
-              {current?.source === "pco" && (
+              {current?.source === "pco" && !shared && (
                 <span className="rounded-full bg-warning/12 px-2 py-0.5 font-medium text-warning">Planning Center chart · not on the site</span>
               )}
               {view.mode !== view.song.sourceLang && !view.hasSecond && (
@@ -628,7 +594,7 @@ export default function MusicStand({ serviceTypeId, planId }: { serviceTypeId: s
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-semibold">{s.item.title}</span>
                     <span className="block truncate text-xs text-muted">
-                      {[s.song?.artist, s.item.arrangementName, s.source === "pco" ? "Planning Center chart" : null].filter(Boolean).join(" · ") || " "}
+                      {[s.song?.artist, s.item.arrangementName, s.source === "pco" && !shared ? "Planning Center chart" : null].filter(Boolean).join(" · ") || " "}
                     </span>
                   </span>
                   {k && <span className="rounded-full bg-surface-2 px-2 py-0.5 font-mono text-xs font-bold">{k}</span>}
