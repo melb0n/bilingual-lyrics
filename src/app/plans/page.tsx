@@ -270,6 +270,19 @@ export default function PlansPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [first, loadItems]);
 
+  const [copied, setCopied] = useState("");
+  /** Copy the link that always opens this service type's next service on the Music Stand. */
+  async function shareStand(p: PcoPlan) {
+    const url = `${window.location.origin}/stand/${p.serviceTypeId}`;
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      window.prompt("Copy this link:", url);
+    }
+    setCopied(p.serviceTypeId);
+    setTimeout(() => setCopied((c) => (c === p.serviceTypeId ? "" : c)), 6000);
+  }
+
   function chooseType(id: string) {
     setTypeFilter(id);
     setOpen(new Set());
@@ -502,10 +515,24 @@ export default function PlansPage() {
                   <div className="border-t border-border">
                     {state?.items?.some((i) => i.type === "song") && (
                       <div className="flex items-center justify-between gap-3 border-b border-border bg-accent/5 px-4 py-2">
-                        <span className="text-xs text-muted">Chords and lyrics for the whole set, in this plan&apos;s keys.</span>
-                        <Link href={`/plans/${p.serviceTypeId}/${p.id}/stand`} className="btn btn-primary btn-sm shrink-0">
-                          ♫ Music Stand
-                        </Link>
+                        <span className="text-xs text-muted">
+                          {copied === p.serviceTypeId
+                            ? `Link copied. It always opens the next ${p.serviceTypeName}, and keeps showing it through the day of the service.`
+                            : "Chords and lyrics for the whole set, in this plan's keys."}
+                        </span>
+                        <div className="flex shrink-0 gap-2">
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            title={`Copy a link that always opens the next ${p.serviceTypeName}`}
+                            onClick={() => shareStand(p)}
+                          >
+                            {copied === p.serviceTypeId ? "✓ Copied" : `🔗 Share ${p.serviceTypeName}`}
+                          </button>
+                          <Link href={`/plans/${p.serviceTypeId}/${p.id}/stand`} className="btn btn-primary btn-sm">
+                            ♫ Music Stand
+                          </Link>
+                        </div>
                       </div>
                     )}
                     {state?.loading && !state.items && <PlanItemsSkeleton rows={Math.min(Math.max(p.itemsCount, 3), 8)} />}

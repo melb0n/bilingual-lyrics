@@ -512,3 +512,24 @@ export async function planInfo(serviceTypeId: string, planId: string): Promise<P
     url: a.planning_center_url,
   };
 }
+
+/** The church's time zone, for deciding which day a service is on. */
+const CHURCH_TZ = process.env.CHURCH_TIME_ZONE || "America/New_York";
+const dayIn = (d: Date) => d.toLocaleDateString("en-CA", { timeZone: CHURCH_TZ });
+
+/**
+ * The service a shared Music Stand link should show for a service type: today's service until the end
+ * of its day, otherwise the next one. So a Sunday link shows that Sunday's set all week, through Sunday,
+ * and moves to the next Sunday on Monday.
+ */
+export async function currentPlan(serviceTypeId: string): Promise<{ planId: string } | null> {
+  type P = { data: Resource<{ sort_date: string }>[] };
+  const [past, future] = await Promise.all([
+    pco<P>(`/service_types/${serviceTypeId}/plans?filter=past&order=-sort_date&per_page=1`),
+    pco<P>(`/service_types/${serviceTypeId}/plans?filter=future&order=sort_date&per_page=1`),
+  ]);
+  const last = past.data[0];
+  if (last && dayIn(new Date(last.attributes.sort_date)) === dayIn(new Date())) return { planId: last.id };
+  const next = future.data[0] ?? null;
+  return next ? { planId: next.id } : null;
+}

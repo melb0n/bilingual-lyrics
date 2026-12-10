@@ -1,0 +1,681 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Bone } from "@/components/Skeleton";
+import { chordSegments, chordedText } from "@/lib/chordpro";
+import { friendlyError } from "@/lib/errors";
+import type { PcoPlan, PcoPlanItem, PcoSongForImport } from "@/lib/pco";
+import { pcoToSong } from "@/lib/pcoSong";
+import { playOrder } from "@/lib/repeats";
+import { keyDistance, transposeChord, transposeKey, usesFlats } from "@/lib/transpose";
+import { otherLang, type Lang, type Section, type Song, type SongSummary } from "@/lib/types";
+
+/* ----------------------------- Preferences ----------------------------- */
+
+type LangMode = Lang | "both";
+interface Prefs {
+  lang: LangMode | "main";
+  chords: boolean;
+  size: number;
+  dark: boolean;
+  cols: boolean;
+  order: boolean;
+  awake: boolean;
+  capo: number;
+}
+const PREFS_KEY = "music-stand";
+const defaultPrefs = (): Prefs => {
+  const narrow = typeof window !== "undefined" && window.innerWidth < 640;
+  return { lang: "main", chords: true, size: narrow ? 17 : 23, dark: true, cols: !narrow, order: true, awake: true, capo: 0 };
+};
+function readPrefs(): Prefs {
+  const base = defaultPrefs();
+  try {
+    const saved = JSON.parse(localStorage.getItem(PREFS_KEY) ?? "null") as Partial<Prefs> | null;
+    return saved ? { ...base, ...saved } : base;
+  } catch {
+    return base;
+  }
+}
+function savePrefs(p: Prefs) {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(p));
+  } catch {
+    /* storage unavailable: settings last for this visit */
+  }
+}
+
+/* ------------------------------ Song data ------------------------------ */
+
+interface StandSong {
+  item: PcoPlanItem;
+  song: Song | null;
+  /** "site": the site's bilingual song; "pco": Planning Center's chart; "none": nothing to show. */
+  source: "site" | "pco" | "none";
+  error?: string;
+}
+
+/** Short labels for the song order: Verse 1 → V1, Chorus → C, Coro 2 → C2, Bridge → B. */
+function shortName(name: string): string {
+  const m = /^\s*([^\d]+?)\s*(\d+)?\s*$/.exec(name);
+  const word = (m?.[1] ?? name).toLowerCase();
+  const n = m?.[2] ?? "";
+  const map: [RegExp, string][] = [
+    [/^pre[-\s]?(chorus|coro)/, "PC"],
+    [/^(verse|verso|estrofa)/, "V"],
+    [/^(chorus|coro|estribillo)/, "C"],
+    [/^(bridge|puente)/, "B"],
+    [/^(instrumental|inst)/, "Inst"],
+    [/^(interlude|interludio)/, "Inter"],
+    [/^(turnaround)/, "Turn"],
+    [/^(tag)/, "Tag"],
+    [/^(ending|outro|final)/, "End"],
+    [/^(intro)/, "Intro"],
+  ];
+  const hit = map.find(([re]) => re.test(word));
+  return (hit ? hit[1] : name.trim().slice(0, 6)) + n;
+}
+
+/** The sung order with back-to-back repeats folded: [{section, times}]. */
+function orderChips(song: Song): { section: Section; times: number }[] {
+  const out: { section: Section; times: number }[] = [];
+  for (const s of playOrder(song)) {
+    const last = out[out.length - 1];
+    if (last && last.section.id === s.id) last.times++;
+    else out.push({ section: s, times: 1 });
+  }
+  return out;
+}
+
+/* ------------------------------- Display ------------------------------- */
+
+/** One line with chords above the syllables they're played on. */
+function StandLine({ line, steps, flats, chords }: { line: string; steps: number; flats: boolean; chords: boolean }) {
+  const segs = chordSegments(line);
+  const hasAny = chords && segs.some((s) => s.chord);
+  const plain = segs.map((s) => s.text).join("").replace(/[​ ]/g, " ");
+  if (!hasAny) return <div className="mb-2 whitespace-pre-wrap leading-snug">{plain.trim() ? plain : " "}</div>;
+  return (
+    <div className="mb-2 leading-none">
+      {segs.map((s, i) => (
+        <span key={i} className="inline-flex flex-col align-bottom">
+          <span className="h-[1.15em] whitespace-pre font-mono text-[0.82em] font-bold text-[var(--chord)]">
+            {s.chord ? `${transposeChord(s.chord, steps, flats)} ` : " "}
+          </span>
+          <span className="whitespace-pre leading-tight">{s.text.replace(/[​ ]/g, " ") || " "}</span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function SectionBlock({
+  section,
+  times,
+  main,
+  mode,
+  steps,
+  flats,
+  chords,
+}: {
+  section: Section;
+  times: number;
+  main: Lang;
+  mode: LangMode;
+  steps: number;
+  flats: boolean;
+  chords: boolean;
+}) {
+  const primary: Lang = mode === "both" ? main : mode;
+  const second = otherLang(primary);
+  return (
+    <section id={`sec-${section.id}`} className="mb-5 break-inside-avoid scroll-mt-4">
+      <h3 className="mb-1.5 text-[0.55em] font-bold uppercase tracking-[0.08em] text-accent">
+        {section.name}
+        {times > 1 && <span className="ml-1.5 font-medium normal-case tracking-normal text-muted">×{times}</span>}
+      </h3>
+      {section.slides.map((slide) => {
+        const lines = chordedText(slide, primary).split("\n");
+        const below = mode === "both" ? slide[second].split("\n") : [];
+        if (!slide[primary].trim() && !slide.chords?.[primary]) {
+          // Nothing in this language: show the other one rather than a blank.
+          if (!slide[second].trim()) return null;
+          return slide[second].split("\n").map((l, i) => (
+            <div key={`${slide.id}-${i}`} className="mb-2 text-[0.9em] italic text-[var(--second)]">
+              {l}
+            </div>
+          ));
+        }
+        return lines.map((l, i) => (
+          <div key={`${slide.id}-${i}`}>
+            <StandLine line={l} steps={steps} flats={flats} chords={chords} />
+            {below[i]?.trim() && <div className="-mt-1 mb-2.5 text-[0.88em] text-[var(--second)]">{below[i]}</div>}
+          </div>
+        ));
+      })}
+    </section>
+  );
+}
+
+/* --------------------------------- Page -------------------------------- */
+
+function Segmented<T extends string>({
+  value,
+  options,
+  onChange,
+  label,
+}: {
+  value: T;
+  options: [T, string][];
+  onChange: (v: T) => void;
+  label: string;
+}) {
+  return (
+    <div role="radiogroup" aria-label={label} className="inline-flex overflow-hidden rounded-lg border border-border bg-surface text-sm">
+      {options.map(([v, l]) => (
+        <button
+          key={v}
+          type="button"
+          role="radio"
+          aria-checked={value === v}
+          onClick={() => onChange(v)}
+          className={`px-3 py-1.5 ${value === v ? "bg-accent font-semibold text-[var(--accent-fg)]" : "hover:bg-surface-2"} border-l border-border first:border-l-0`}
+        >
+          {l}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Stepper({ label, value, onDown, onUp, mono = true }: { label?: string; value: string; onDown: () => void; onUp: () => void; mono?: boolean }) {
+  return (
+    <div className="inline-flex items-center overflow-hidden rounded-lg border border-border bg-surface text-sm">
+      {label && <span className="pl-2.5 pr-1 text-[10px] font-semibold uppercase tracking-wider text-muted">{label}</span>}
+      <button type="button" className="px-2.5 py-1.5 hover:bg-surface-2" onClick={onDown} aria-label={`${label ?? ""} down`}>
+        −
+      </button>
+      <span className={`min-w-8 border-x border-border px-1.5 py-1.5 text-center font-bold ${mono ? "font-mono" : ""}`}>{value}</span>
+      <button type="button" className="px-2.5 py-1.5 hover:bg-surface-2" onClick={onUp} aria-label={`${label ?? ""} up`}>
+        +
+      </button>
+    </div>
+  );
+}
+
+function Toggle({ label, on, onChange }: { label: string; on: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label className="flex cursor-pointer items-center justify-between gap-3 py-1.5 text-sm">
+      {label}
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        onClick={() => onChange(!on)}
+        className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${on ? "bg-accent" : "bg-border"}`}
+      >
+        <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${on ? "right-0.5" : "left-0.5"}`} />
+      </button>
+    </label>
+  );
+}
+
+/** The Music Stand for one plan: chord charts for every song, in the keys chosen for the service. */
+export default function MusicStand({ serviceTypeId, planId }: { serviceTypeId: string; planId: string }) {
+  const [plan, setPlan] = useState<PcoPlan | null>(null);
+  const [songs, setSongs] = useState<StandSong[] | null>(null);
+  const [error, setError] = useState("");
+  const [index, setIndex] = useState(0);
+  const [prefs, setPrefsState] = useState<Prefs | null>(null);
+  const [offsets, setOffsets] = useState<Record<string, number>>({});
+  const [drawer, setDrawer] = useState(false);
+  const scroller = useRef<HTMLDivElement>(null);
+
+  useEffect(() => setPrefsState(readPrefs()), []);
+  const setPrefs = (patch: Partial<Prefs>) =>
+    setPrefsState((p) => {
+      const next = { ...(p ?? defaultPrefs()), ...patch };
+      savePrefs(next);
+      return next;
+    });
+
+  // Load the plan, then each song: the site's version when there is one, else Planning Center's chart.
+  useEffect(() => {
+    (async () => {
+      try {
+        const [planRes, localRes] = await Promise.all([
+          fetch(`/api/pco/plans/${serviceTypeId}/${planId}?with=plan`),
+          fetch("/api/songs"),
+        ]);
+        const data = await planRes.json().catch(() => ({}));
+        if (!planRes.ok) throw new Error(friendlyError(data.error, planRes.status));
+        const local: SongSummary[] = localRes.ok ? await localRes.json() : [];
+        setPlan(data.plan as PcoPlan);
+        const items = (data.items as PcoPlanItem[]).filter((i) => i.type === "song");
+        const byId = new Map(local.filter((s) => s.pcoSongId).map((s) => [s.pcoSongId!, s]));
+        const byTitle = new Map(local.map((s) => [s.title.trim().toLowerCase(), s]));
+        const loaded = await Promise.all(
+          items.map(async (item): Promise<StandSong> => {
+            const site = (item.songId && byId.get(item.songId)) || byTitle.get(item.title.trim().toLowerCase());
+            try {
+              if (site) {
+                const r = await fetch(`/api/songs/${site.id}`);
+                if (r.ok) return { item, song: (await r.json()) as Song, source: "site" };
+              }
+              if (item.songId) {
+                const q = new URLSearchParams({ songId: item.songId, ...(item.arrangementId ? { arrangementId: item.arrangementId } : {}) });
+                const r = await fetch(`/api/pco/import?${q}`);
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok) throw new Error(friendlyError(d.error, r.status));
+                const song = pcoToSong(d as PcoSongForImport, "auto", 4);
+                return song ? { item, song, source: "pco" } : { item, song: null, source: "none" };
+              }
+              return { item, song: null, source: "none" };
+            } catch (e) {
+              return { item, song: null, source: "none", error: (e as Error).message };
+            }
+          }),
+        );
+        setSongs(loaded);
+        // Start each song in the key chosen for this service.
+        const start: Record<string, number> = {};
+        for (const s of loaded) if (s.song?.key && s.item.key) start[s.item.id] = keyDistance(s.song.key, s.item.key);
+        setOffsets(start);
+      } catch (e) {
+        setError((e as Error).message);
+      }
+    })();
+  }, [serviceTypeId, planId]);
+
+  const current = songs?.[index] ?? null;
+  const go = useCallback(
+    (i: number) => {
+      if (!songs) return;
+      setIndex(Math.max(0, Math.min(songs.length - 1, i)));
+      scroller.current?.scrollTo({ top: 0 });
+    },
+    [songs],
+  );
+
+  // Arrow keys / Page keys change songs.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.closest("input, select, textarea")) return;
+      if (e.key === "ArrowRight") go(index + 1);
+      if (e.key === "ArrowLeft") go(index - 1);
+      if (e.key === "Escape") setDrawer(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [go, index]);
+
+  // Keep the screen awake while the stand is open (where the browser allows it).
+  useEffect(() => {
+    if (!prefs?.awake || !("wakeLock" in navigator)) return;
+    let lock: WakeLockSentinel | null = null;
+    const request = () =>
+      navigator.wakeLock
+        .request("screen")
+        .then((l) => (lock = l))
+        .catch(() => {});
+    request();
+    const onVisible = () => document.visibilityState === "visible" && request();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      lock?.release().catch(() => {});
+    };
+  }, [prefs?.awake]);
+
+  const view = useMemo(() => {
+    if (!current?.song || !prefs) return null;
+    const song = current.song;
+    const offset = offsets[current.item.id] ?? 0;
+    const baseKey = song.key || current.item.key || "";
+    const key = baseKey ? transposeKey(baseKey, offset) : "";
+    const shapes = key && prefs.capo ? transposeKey(key, -prefs.capo) : key;
+    const steps = offset - prefs.capo;
+    const flats = usesFlats(shapes || key);
+    const mode: LangMode = prefs.lang === "main" ? song.sourceLang : prefs.lang;
+    const chips = orderChips(song);
+    const times = new Map<string, number>();
+    for (const s of playOrder(song)) times.set(s.id, (times.get(s.id) ?? 0) + 1);
+    const hasSecond = song.sections.some((s) => s.slides.some((sl) => sl[otherLang(song.sourceLang)].trim()));
+    return { song, key, shapes, steps, flats, mode, chips, times, hasSecond, offset };
+  }, [current, prefs, offsets]);
+
+  const next = songs?.[index + 1];
+  const theme = prefs?.dark ? "stand stand-dark" : "stand";
+
+  const setOffset = (d: number) =>
+    current &&
+    setOffsets((o) => {
+      let v = (o[current.item.id] ?? 0) + d;
+      if (v > 6) v -= 12;
+      if (v < -5) v += 12;
+      return { ...o, [current.item.id]: v };
+    });
+
+  const langOptions: [LangMode | "main", string][] = [
+    ["en", "EN"],
+    ["es", "ES"],
+    ["both", "Both"],
+  ];
+
+  /* ------------------------------ Render ------------------------------ */
+
+  if (error) {
+    return (
+      <main className="mx-auto max-w-xl space-y-3 px-4 py-10">
+        <Link href="/plans" className="text-sm text-muted hover:text-foreground">
+          ← Plans
+        </Link>
+        <p className="rounded-lg bg-red-500/10 p-3 text-sm text-red-600">{error}</p>
+      </main>
+    );
+  }
+
+  return (
+    <div className={`${theme} flex h-dvh flex-col bg-background text-foreground`}>
+      {/* Top bar */}
+      <header className="flex flex-wrap items-center gap-2 border-b border-border bg-surface px-3 py-2 sm:px-4">
+        <Link href="/plans" className="shrink-0 text-sm text-muted hover:text-foreground" title="Back to Plans">
+          ← <span className="hidden sm:inline">Plans</span>
+        </Link>
+        <div className="min-w-0 flex-1">
+          {plan ? (
+            <>
+              <div className="truncate text-[15px] font-semibold tracking-tight">{plan.serviceTypeName}</div>
+              <div className="truncate text-xs text-muted">
+                {plan.dates}
+                {songs && ` · ${songs.length} song${songs.length === 1 ? "" : "s"}`}
+              </div>
+            </>
+          ) : (
+            <div className="space-y-1.5">
+              <Bone className="h-4 w-36" />
+              <Bone className="h-3 w-48" />
+            </div>
+          )}
+        </div>
+        {view && prefs && (
+          <>
+            <Stepper
+              label="Key"
+              value={view.key || "—"}
+              onDown={() => setOffset(-1)}
+              onUp={() => setOffset(1)}
+            />
+            <div className="hidden md:block">
+              <Segmented
+                label="Language"
+                value={prefs.lang === "main" ? view.song.sourceLang : prefs.lang}
+                options={langOptions as [LangMode, string][]}
+                onChange={(v) => setPrefs({ lang: v })}
+              />
+            </div>
+            <div className="hidden lg:block">
+              <Segmented
+                label="Show"
+                value={prefs.chords ? "chords" : "lyrics"}
+                options={[
+                  ["chords", "Chords"],
+                  ["lyrics", "Lyrics"],
+                ]}
+                onChange={(v) => setPrefs({ chords: v === "chords" })}
+              />
+            </div>
+            <div className="hidden md:inline-flex overflow-hidden rounded-lg border border-border bg-surface text-sm">
+              <button type="button" className="px-3 py-1.5 hover:bg-surface-2" onClick={() => setPrefs({ size: Math.max(12, prefs.size - 2) })} aria-label="Smaller text">
+                A−
+              </button>
+              <button type="button" className="border-l border-border px-3 py-1.5 hover:bg-surface-2" onClick={() => setPrefs({ size: Math.min(48, prefs.size + 2) })} aria-label="Larger text">
+                A+
+              </button>
+            </div>
+          </>
+        )}
+        <button
+          type="button"
+          className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-border bg-surface hover:bg-surface-2"
+          aria-label="Setlist and display settings"
+          aria-expanded={drawer}
+          onClick={() => setDrawer(true)}
+        >
+          ☰
+        </button>
+      </header>
+
+      {/* Song tabs */}
+      {songs && songs.length > 0 && (
+        <nav aria-label="Songs" className="flex gap-1.5 overflow-x-auto border-b border-border bg-surface px-3 py-2 sm:px-4">
+          {songs.map((s, i) => {
+            const k = s.song?.key ? transposeKey(s.song.key, offsets[s.item.id] ?? 0) : s.item.key;
+            return (
+              <button
+                key={s.item.id}
+                type="button"
+                aria-current={i === index ? "true" : undefined}
+                onClick={() => go(i)}
+                className={`inline-flex shrink-0 items-center gap-2 rounded-full border px-3 py-1 text-[13px] transition-colors ${
+                  i === index ? "border-accent bg-accent/12 font-semibold text-foreground" : "border-border text-muted hover:text-foreground"
+                }`}
+              >
+                <span className="font-mono text-[11px]">{i + 1}</span>
+                {s.item.title}
+                {k && <span className="rounded bg-surface-2 px-1.5 font-mono text-[11px] font-bold text-foreground">{k}</span>}
+              </button>
+            );
+          })}
+        </nav>
+      )}
+
+      {/* Chart */}
+      <main ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
+        {!songs || !prefs ? (
+          <div className="space-y-3" role="status" aria-label="Loading the Music Stand">
+            <Bone className="h-7 w-72 max-w-full" />
+            <div className="flex gap-2">
+              <Bone className="h-6 w-20 rounded-full" />
+              <Bone className="h-6 w-16 rounded-full" />
+              <Bone className="h-6 w-28 rounded-full" />
+            </div>
+            <div className="grid gap-8 pt-3 md:grid-cols-2">
+              {[0, 1].map((c) => (
+                <div key={c} className="space-y-4">
+                  {[0, 1, 2, 3].map((i) => (
+                    <div key={i} className="space-y-1.5">
+                      <Bone className="h-3 w-40" />
+                      <Bone className="h-5 w-full" />
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : songs.length === 0 ? (
+          <div className="card mx-auto mt-10 max-w-md text-center text-muted">This plan has no songs yet.</div>
+        ) : !view ? (
+          <div className="card mx-auto mt-10 max-w-md space-y-1 text-center">
+            <div className="font-semibold">{current?.item.title}</div>
+            <p className="text-sm text-muted">{current?.error ?? "No chord chart or lyrics for this song in Planning Center or on the site."}</p>
+          </div>
+        ) : (
+          <article>
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <h1 className="text-2xl font-semibold tracking-tight sm:text-[26px]">{view.song.title}</h1>
+              {view.song.translatedTitle && <span className="text-sm text-muted">{view.song.translatedTitle}</span>}
+            </div>
+            <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
+              {view.key && (
+                <span className="rounded-full bg-surface-2 px-2 py-0.5 font-semibold">
+                  Key of <span className="font-mono">{view.key}</span>
+                  {prefs.capo > 0 && ` · capo ${prefs.capo} (${view.shapes} shapes)`}
+                </span>
+              )}
+              {view.song.bpm && <span className="rounded-full bg-surface-2 px-2 py-0.5 text-muted">{view.song.bpm} BPM</span>}
+              {view.song.timeSignature && <span className="rounded-full bg-surface-2 px-2 py-0.5 text-muted">{view.song.timeSignature}</span>}
+              {view.song.artist && <span className="rounded-full bg-surface-2 px-2 py-0.5 text-muted">{view.song.artist}</span>}
+              {current?.item.arrangementName && (
+                <span className="rounded-full bg-surface-2 px-2 py-0.5 text-muted">Arrangement: {current.item.arrangementName}</span>
+              )}
+              {current?.source === "pco" && (
+                <span className="rounded-full bg-warning/12 px-2 py-0.5 font-medium text-warning">Planning Center chart · not on the site</span>
+              )}
+              {view.mode !== view.song.sourceLang && !view.hasSecond && (
+                <span className="rounded-full bg-warning/12 px-2 py-0.5 font-medium text-warning">No translation yet</span>
+              )}
+            </div>
+            {prefs.order && view.chips.length > 1 && (
+              <div className="mt-3 flex flex-wrap gap-1.5" aria-label="Song order">
+                {view.chips.map((c, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    title={`Go to ${c.section.name}`}
+                    onClick={() => document.getElementById(`sec-${c.section.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" })}
+                    className="rounded-md border border-border px-1.5 py-0.5 text-[11px] font-semibold text-muted hover:border-accent hover:text-accent"
+                  >
+                    {shortName(c.section.name)}
+                    {c.times > 1 && ` ×${c.times}`}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div
+              className={`mt-5 ${prefs.cols ? "md:columns-2 md:gap-10" : ""}`}
+              style={{ fontSize: `${prefs.size}px` }}
+            >
+              {view.song.sections.map((s) => (
+                <SectionBlock
+                  key={s.id}
+                  section={s}
+                  times={view.times.get(s.id) ?? 1}
+                  main={view.song.sourceLang}
+                  mode={view.mode}
+                  steps={view.steps}
+                  flats={view.flats}
+                  chords={prefs.chords}
+                />
+              ))}
+            </div>
+          </article>
+        )}
+      </main>
+
+      {/* Footer */}
+      {songs && songs.length > 0 && (
+        <footer className="flex items-center gap-2 border-t border-border bg-surface px-3 py-2 text-sm sm:px-4">
+          <button type="button" className="btn" disabled={index === 0} onClick={() => go(index - 1)} aria-label="Previous song">
+            ‹ <span className="hidden sm:inline">Prev</span>
+          </button>
+          <span className="hidden text-muted sm:inline">
+            Song {index + 1} of {songs.length}
+          </span>
+          <div className="mx-auto hidden gap-1.5 md:flex" aria-hidden>
+            {songs.map((s, i) => (
+              <span key={s.item.id} className={`h-1.5 w-1.5 rounded-full ${i === index ? "bg-accent" : "bg-border"}`} />
+            ))}
+          </div>
+          <span className="mx-auto min-w-0 truncate text-muted md:mx-0">
+            {next ? (
+              <>
+                Next: <b className="text-foreground">{next.item.title}</b>
+                {(next.song?.key || next.item.key) && ` · ${next.song?.key ? transposeKey(next.song.key, offsets[next.item.id] ?? 0) : next.item.key}`}
+              </>
+            ) : (
+              "Last song"
+            )}
+          </span>
+          <button type="button" className="btn btn-primary" disabled={!next} onClick={() => go(index + 1)} aria-label="Next song">
+            <span className="hidden sm:inline">Next song</span> ›
+          </button>
+        </footer>
+      )}
+
+      {/* Setlist and settings drawer */}
+      {drawer && prefs && (
+        <>
+          <div className="fixed inset-0 z-40 bg-black/45" onClick={() => setDrawer(false)} aria-hidden />
+          <aside
+            role="dialog"
+            aria-label="Setlist and display settings"
+            className="fixed inset-y-0 left-0 z-50 flex w-[min(360px,88vw)] flex-col gap-3 overflow-y-auto border-r border-border bg-surface p-4 shadow-[var(--shadow-lg)]"
+          >
+            <div className="flex items-center gap-2">
+              <h2 className="min-w-0 flex-1 truncate text-base font-semibold">
+                {plan ? `${plan.serviceTypeName} · ${plan.dates}` : "Music Stand"}
+              </h2>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDrawer(false)} aria-label="Close">
+                ✕
+              </button>
+            </div>
+            <div className="text-[11px] font-bold uppercase tracking-wider text-muted">Setlist</div>
+            {songs?.map((s, i) => {
+              const k = s.song?.key ? transposeKey(s.song.key, offsets[s.item.id] ?? 0) : s.item.key;
+              return (
+                <button
+                  key={s.item.id}
+                  type="button"
+                  onClick={() => {
+                    go(i);
+                    setDrawer(false);
+                  }}
+                  className={`flex items-center gap-3 rounded-xl border p-2.5 text-left ${i === index ? "border-accent bg-accent/10" : "border-border hover:bg-surface-2"}`}
+                >
+                  <span className="w-5 text-center font-mono font-bold">{i + 1}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-semibold">{s.item.title}</span>
+                    <span className="block truncate text-xs text-muted">
+                      {[s.song?.artist, s.item.arrangementName, s.source === "pco" ? "Planning Center chart" : null].filter(Boolean).join(" · ") || " "}
+                    </span>
+                  </span>
+                  {k && <span className="rounded-full bg-surface-2 px-2 py-0.5 font-mono text-xs font-bold">{k}</span>}
+                </button>
+              );
+            })}
+
+            <div className="mt-2 text-[11px] font-bold uppercase tracking-wider text-muted">Display</div>
+            <div className="space-y-2">
+              <Segmented
+                label="Language"
+                value={prefs.lang === "main" ? (view?.song.sourceLang ?? "en") : prefs.lang}
+                options={langOptions as [LangMode, string][]}
+                onChange={(v) => setPrefs({ lang: v })}
+              />
+              <div>
+                <Segmented
+                  label="Show"
+                  value={prefs.chords ? "chords" : "lyrics"}
+                  options={[
+                    ["chords", "Chords"],
+                    ["lyrics", "Lyrics only"],
+                  ]}
+                  onChange={(v) => setPrefs({ chords: v === "chords" })}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-3 text-sm">
+                Text size
+                <Stepper value={String(prefs.size)} mono={false} onDown={() => setPrefs({ size: Math.max(12, prefs.size - 2) })} onUp={() => setPrefs({ size: Math.min(48, prefs.size + 2) })} />
+              </div>
+            </div>
+            <div>
+              <Toggle label="Dark stage mode" on={prefs.dark} onChange={(v) => setPrefs({ dark: v })} />
+              <Toggle label="Two columns (tablet and larger)" on={prefs.cols} onChange={(v) => setPrefs({ cols: v })} />
+              <Toggle label="Show song order" on={prefs.order} onChange={(v) => setPrefs({ order: v })} />
+              <Toggle label="Keep screen awake" on={prefs.awake} onChange={(v) => setPrefs({ awake: v })} />
+              <div className="flex items-center justify-between gap-3 py-1.5 text-sm">
+                Capo
+                <Stepper value={String(prefs.capo)} mono={false} onDown={() => setPrefs({ capo: Math.max(0, prefs.capo - 1) })} onUp={() => setPrefs({ capo: Math.min(9, prefs.capo + 1) })} />
+              </div>
+            </div>
+            <p className="mt-auto text-xs text-muted">
+              These settings are saved on this device only. Key changes reset when you reopen the stand. Use ← → keys to change songs.
+            </p>
+          </aside>
+        </>
+      )}
+    </div>
+  );
+}
