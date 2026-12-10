@@ -483,3 +483,32 @@ export async function reorderPlanItems(serviceTypeId: string, planId: string, or
     body: JSON.stringify({ data: { type: "PlanItemReorder", attributes: { sequence: order } } }),
   });
 }
+
+/** One plan's date, titles and service type name. */
+export async function planInfo(serviceTypeId: string, planId: string): Promise<PcoPlan> {
+  const [t, p] = await Promise.all([
+    pco<{ data: Resource<{ name: string }> }>(`/service_types/${serviceTypeId}`),
+    pco<{
+      data: Resource<{
+        title: string | null;
+        series_title: string | null;
+        dates: string;
+        sort_date: string;
+        items_count: number;
+        planning_center_url: string;
+      }>;
+    }>(`/service_types/${serviceTypeId}/plans/${planId}`),
+  ]);
+  const a = p.data.attributes;
+  return {
+    id: p.data.id,
+    serviceTypeId,
+    serviceTypeName: t.data.attributes.name,
+    title: a.title,
+    seriesTitle: a.series_title,
+    dates: a.dates,
+    sortDate: a.sort_date,
+    itemsCount: a.items_count,
+    url: a.planning_center_url,
+  };
+}

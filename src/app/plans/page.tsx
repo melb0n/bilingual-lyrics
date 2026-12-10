@@ -447,6 +447,14 @@ export default function PlansPage() {
 
                 {isOpen && (
                   <div className="border-t border-border">
+                    {state?.items?.some((i) => i.type === "song") && (
+                      <div className="flex items-center justify-between gap-3 border-b border-border bg-accent/5 px-4 py-2">
+                        <span className="text-xs text-muted">Chords and lyrics for the whole set, in this plan&apos;s keys.</span>
+                        <Link href={`/plans/${p.serviceTypeId}/${p.id}/stand`} className="btn btn-primary btn-sm shrink-0">
+                          ♫ Music Stand
+                        </Link>
+                      </div>
+                    )}
                     {state?.loading && !state.items && <PlanItemsSkeleton rows={Math.min(Math.max(p.itemsCount, 3), 8)} />}
                     {state?.error && <p className="px-4 py-3 text-sm text-red-600">{state.error}</p>}
                     {state?.items && state.items.length === 0 && <p className="px-4 py-3 text-sm text-muted">This plan has no items yet.</p>}
@@ -594,7 +602,10 @@ export default function PlansPage() {
                         }}
                       />
                     )}
-                    <div className="flex justify-end border-t border-border px-4 py-2">
+                    <div className="flex justify-between gap-3 border-t border-border px-4 py-2">
+                      <Link href={`/plans/${p.serviceTypeId}/${p.id}/stand`} className="text-xs font-medium text-accent hover:underline">
+                        Open Music Stand
+                      </Link>
                       <a href={p.url} target="_blank" rel="noreferrer" className="text-xs font-medium text-accent hover:underline">
                         Open in Planning Center ↗
                       </a>

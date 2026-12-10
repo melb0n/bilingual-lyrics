@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireRole } from "@/lib/authz";
-import { addSongToPlan, PcoError, planItems, removePlanItem, reorderPlanItems } from "@/lib/pco";
+import { addSongToPlan, PcoError, planInfo, planItems, removePlanItem, reorderPlanItems } from "@/lib/pco";
 
 export const runtime = "nodejs";
 
@@ -13,6 +13,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ serviceT
     return NextResponse.json({ error: "Invalid plan." }, { status: 400 });
   }
   try {
+    // ?with=plan also returns the plan's date and service name (used by the Music Stand).
+    if (new URL(req.url).searchParams.get("with") === "plan") {
+      const [plan, items] = await Promise.all([planInfo(serviceTypeId, planId), planItems(serviceTypeId, planId)]);
+      return NextResponse.json({ plan, items });
+    }
     return NextResponse.json(await planItems(serviceTypeId, planId));
   } catch (e) {
     if (e instanceof PcoError) return NextResponse.json({ error: e.message }, { status: e.status });

@@ -4,9 +4,9 @@ import { PcoError, songForImport } from "@/lib/pco";
 
 export const runtime = "nodejs";
 
-/** One Planning Center song's details and chord chart, for importing: ?songId=… */
+/** One Planning Center song's details and chord chart, for importing or the Music Stand: ?songId=… */
 export async function GET(req: Request) {
-  const allowed = await requireRole(req, "editor");
+  const allowed = await requireRole(req, "viewer");
   if (allowed instanceof NextResponse) return allowed;
   const params = new URL(req.url).searchParams;
   const songId = params.get("songId") ?? "";
