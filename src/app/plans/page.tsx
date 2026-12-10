@@ -206,6 +206,15 @@ export default function PlansPage() {
   const [importing, setImporting] = useState<Record<string, string>>({});
   const [ordering, setOrdering] = useState<Record<string, { busy: boolean; error?: string }>>({});
   const [sending, setSending] = useState<Record<string, { busy: boolean; text: string; ok?: boolean }>>({});
+  /** Service type filter: a service type id, or "all". Remembered on this device. */
+  const [typeFilter, setTypeFilter] = useState("all");
+  useEffect(() => {
+    try {
+      setTypeFilter(localStorage.getItem("plans-service-type") || "all");
+    } catch {
+      /* storage unavailable */
+    }
+  }, []);
 
   useEffect(() => {
     fetch("/api/songs")
@@ -238,14 +247,38 @@ export default function PlansPage() {
       })
       .then((list) => {
         setPlans(list);
-        // Open the next (or most recent) service straight away.
-        if (list[0]) {
-          setOpen(new Set([planKey(list[0])]));
-          loadItems(list[0]);
-        }
+        setOpen(new Set());
       })
       .catch((e) => setError((e as Error).message));
   }, [when, loadItems]);
+
+  const serviceTypes = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const p of plans ?? []) m.set(p.serviceTypeId, p.serviceTypeName);
+    return [...m].sort((a, b) => a[1].localeCompare(b[1]));
+  }, [plans]);
+  const activeType = serviceTypes.some(([id]) => id === typeFilter) ? typeFilter : "all";
+  const shown = useMemo(() => (plans ?? []).filter((p) => activeType === "all" || p.serviceTypeId === activeType), [plans, activeType]);
+
+  // Open the next (or most recent) service of the chosen type straight away.
+  const first = shown[0];
+  useEffect(() => {
+    if (!first) return;
+    const k = planKey(first);
+    setOpen((s) => (s.size ? s : new Set([k])));
+    if (!items[k]) loadItems(first);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [first, loadItems]);
+
+  function chooseType(id: string) {
+    setTypeFilter(id);
+    setOpen(new Set());
+    try {
+      localStorage.setItem("plans-service-type", id);
+    } catch {
+      /* storage unavailable */
+    }
+  }
 
   function toggle(p: PcoPlan) {
     const k = planKey(p);
@@ -399,6 +432,26 @@ export default function PlansPage() {
           </div>
         </div>
 
+        {serviceTypes.length > 1 && (
+          <div role="radiogroup" aria-label="Service type" className="flex flex-wrap gap-1.5">
+            {[["all", "All services"] as [string, string], ...serviceTypes].map(([id, name]) => (
+              <button
+                key={id}
+                type="button"
+                role="radio"
+                aria-checked={activeType === id}
+                onClick={() => chooseType(id)}
+                className={`rounded-full border px-3 py-1 text-sm transition-colors ${
+                  activeType === id ? "border-accent bg-accent text-[var(--accent-fg)] font-medium" : "border-border bg-surface text-muted hover:text-foreground"
+                }`}
+              >
+                {name}
+                {plans && <span className="ml-1.5 text-xs opacity-75">{id === "all" ? plans.length : plans.filter((p) => p.serviceTypeId === id).length}</span>}
+              </button>
+            ))}
+          </div>
+        )}
+
         {error && <p className="rounded-lg bg-red-500/10 p-3 text-sm text-red-600">{error}</p>}
         {plans === null && !error && <PlansSkeleton />}
         {plans && plans.length === 0 && (
@@ -406,7 +459,7 @@ export default function PlansPage() {
         )}
 
         <ul className="space-y-3">
-          {plans?.map((p) => {
+          {shown.map((p) => {
             const k = planKey(p);
             const isOpen = open.has(k);
             const state = items[k];
