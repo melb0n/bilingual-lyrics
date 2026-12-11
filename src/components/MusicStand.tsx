@@ -214,6 +214,48 @@ function Toggle({ label, on, onChange }: { label: string; on: boolean; onChange:
   );
 }
 
+/** Browser full screen for the whole stand. iPhone Safari has no full screen for web pages. */
+type FsDoc = Document & { webkitFullscreenElement?: Element | null; webkitExitFullscreen?: () => Promise<void> };
+type FsEl = HTMLElement & { webkitRequestFullscreen?: () => Promise<void> };
+function useFullscreen() {
+  const [supported, setSupported] = useState(false);
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    const d = document as FsDoc;
+    const el = document.documentElement as FsEl;
+    setSupported(Boolean(el.requestFullscreen || el.webkitRequestFullscreen));
+    const sync = () => setOn(Boolean(d.fullscreenElement || d.webkitFullscreenElement));
+    document.addEventListener("fullscreenchange", sync);
+    document.addEventListener("webkitfullscreenchange", sync);
+    return () => {
+      document.removeEventListener("fullscreenchange", sync);
+      document.removeEventListener("webkitfullscreenchange", sync);
+    };
+  }, []);
+  const toggle = useCallback(() => {
+    const d = document as FsDoc;
+    const el = document.documentElement as FsEl;
+    if (d.fullscreenElement || d.webkitFullscreenElement) {
+      (d.exitFullscreen ?? d.webkitExitFullscreen)?.call(d)?.catch(() => {});
+    } else {
+      (el.requestFullscreen ?? el.webkitRequestFullscreen)?.call(el)?.catch(() => {});
+    }
+  }, []);
+  return { supported, on, toggle };
+}
+
+function FullscreenIcon({ exit }: { exit: boolean }) {
+  return (
+    <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden>
+      {exit ? (
+        <path d="M6 2v4H2M10 2v4h4M6 14v-4H2M10 14v-4h4" />
+      ) : (
+        <path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4" />
+      )}
+    </svg>
+  );
+}
+
 /** The Music Stand for one plan: chord charts for every song, in the keys chosen for the service. */
 export default function MusicStand({ endpoint, shared = false }: { endpoint: string; shared?: boolean }) {
   const [plan, setPlan] = useState<PcoPlan | null>(null);
@@ -223,6 +265,8 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
   const [prefs, setPrefsState] = useState<Prefs | null>(null);
   const [offsets, setOffsets] = useState<Record<string, number>>({});
   const [drawer, setDrawer] = useState(false);
+  const full = useFullscreen();
+  const toggleFull = full.toggle;
   const scroller = useRef<HTMLDivElement>(null);
 
   useEffect(() => setPrefsState(readPrefs()), []);
@@ -267,10 +311,11 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
       if (e.key === "ArrowRight") go(index + 1);
       if (e.key === "ArrowLeft") go(index - 1);
       if (e.key === "Escape") setDrawer(false);
+      if (e.key === "f" || e.key === "F") toggleFull();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [go, index]);
+  }, [go, index, toggleFull]);
 
   // Keep the screen awake while the stand is open (where the browser allows it).
   useEffect(() => {
@@ -401,6 +446,17 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
               </button>
             </div>
           </>
+        )}
+        {full.supported && (
+          <button
+            type="button"
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-border bg-surface hover:bg-surface-2"
+            aria-label={full.on ? "Exit full screen" : "Full screen"}
+            title={full.on ? "Exit full screen (Esc)" : "Full screen (F)"}
+            onClick={full.toggle}
+          >
+            <FullscreenIcon exit={full.on} />
+          </button>
         )}
         <button
           type="button"
@@ -631,6 +687,13 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
               <Toggle label="Two columns (tablet and larger)" on={prefs.cols} onChange={(v) => setPrefs({ cols: v })} />
               <Toggle label="Show song order" on={prefs.order} onChange={(v) => setPrefs({ order: v })} />
               <Toggle label="Keep screen awake" on={prefs.awake} onChange={(v) => setPrefs({ awake: v })} />
+              {full.supported ? (
+                <Toggle label="Full screen" on={full.on} onChange={full.toggle} />
+              ) : (
+                <p className="py-1.5 text-xs text-muted">
+                  Full screen on iPhone: tap Share, then <b>Add to Home Screen</b>, and open the Music Stand from that icon.
+                </p>
+              )}
               <div className="flex items-center justify-between gap-3 py-1.5 text-sm">
                 Capo
                 <Stepper value={String(prefs.capo)} mono={false} onDown={() => setPrefs({ capo: Math.max(0, prefs.capo - 1) })} onUp={() => setPrefs({ capo: Math.min(9, prefs.capo + 1) })} />
