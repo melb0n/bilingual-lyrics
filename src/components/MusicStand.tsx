@@ -85,6 +85,8 @@ function shortName(name: string): string {
   return (hit ? hit[1] : name.trim().slice(0, 6)) + n;
 }
 
+const sameSet = (a: Set<string>, b: Set<string>) => a.size === b.size && [...a].every((x) => b.has(x));
+
 /** The sung order with back-to-back repeats folded: [{section, times}]. */
 function orderChips(song: Song): { section: Section; times: number }[] {
   const out: { section: Section; times: number }[] = [];
@@ -141,7 +143,7 @@ function SectionBlock({
   const primary: Lang = mode === "both" ? main : mode;
   const second = otherLang(primary);
   return (
-    <section id={`sec-${section.id}`} className="mb-5 break-inside-avoid scroll-mt-4">
+    <section id={`sec-${section.id}`} className="mb-5 break-inside-avoid scroll-mt-16">
       <h3 className="mb-1.5 text-[0.55em] font-bold uppercase tracking-[0.08em] text-accent">
         {section.name}
         {times > 1 && <span className="ml-1.5 font-medium normal-case tracking-normal text-muted">×{times}</span>}
@@ -453,6 +455,40 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paged, view, box, prefs?.size, prefs?.chords, prefs?.cols]);
 
+  // Which parts of the song are on screen now, to light up their song order buttons.
+  const [onScreen, setOnScreen] = useState<Set<string>>(new Set());
+  useLayoutEffect(() => {
+    const flow = flowRef.current;
+    if (!paged || !flow || !step) return;
+    const origin = flow.getBoundingClientRect().left;
+    const ids = new Set<string>();
+    for (const child of Array.from(flow.children)) {
+      for (const r of Array.from(child.getClientRects())) {
+        if (r.width > 0 && Math.floor((r.left - origin + 1) / step) === page) ids.add(child.id.replace(/^sec-/, ""));
+      }
+    }
+    setOnScreen((old) => (sameSet(old, ids) ? old : ids));
+  }, [paged, page, pages, step, view]);
+  useEffect(() => {
+    const root = scroller.current;
+    if (paged || !root || !view) return;
+    const shown = new Set<string>();
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          const id = e.target.id.replace(/^sec-/, "");
+          if (e.isIntersecting) shown.add(id);
+          else shown.delete(id);
+        }
+        setOnScreen(new Set(shown));
+      },
+      // Ignore the strip under the sticky song order buttons.
+      { root, rootMargin: "-56px 0px 0px 0px" },
+    );
+    root.querySelectorAll("section[id^='sec-']").forEach((el) => io.observe(el));
+    return () => io.disconnect();
+  }, [paged, view, prefs?.size, prefs?.cols]);
+
   /** Show a section: its page when paged, else scroll to it. */
   const showSection = (id: string) => {
     const el = document.getElementById(`sec-${id}`);
@@ -760,20 +796,31 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
               )}
             </div>
             {prefs.order && view.chips.length > 1 && (
-              <div className="mt-3 flex flex-wrap gap-1.5" aria-label="Song order">
-                {view.chips.map((c, i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    title={`Go to ${c.section.name}`}
-                    onClick={() => showSection(c.section.id)}
-                    className="rounded-md border border-border px-1.5 py-0.5 text-[11px] font-semibold text-muted hover:border-accent hover:text-accent"
-                  >
-                    {shortName(c.section.name)}
-                    {c.times > 1 && ` ×${c.times}`}
-                  </button>
-                ))}
-              </div>
+              <nav
+                aria-label="Song parts"
+                className={`mt-3 flex flex-wrap items-center gap-1.5 ${paged ? "" : "sticky -top-4 z-10 -mx-4 bg-background px-4 py-2 sm:-mx-6 sm:px-6"}`}
+              >
+                {view.chips.map((c, i) => {
+                  const here = onScreen.has(c.section.id);
+                  return (
+                    <button
+                      key={i}
+                      type="button"
+                      title={`${here ? "On screen: " : "Go to "}${c.section.name}`}
+                      aria-current={here ? "location" : undefined}
+                      onClick={() => showSection(c.section.id)}
+                      className={`rounded-md border px-2 py-1 text-xs font-semibold transition-colors ${
+                        here
+                          ? "border-accent bg-accent text-[var(--accent-fg)]"
+                          : "border-border text-muted hover:border-accent hover:text-accent"
+                      }`}
+                    >
+                      {shortName(c.section.name)}
+                      {c.times > 1 && ` ×${c.times}`}
+                    </button>
+                  );
+                })}
+              </nav>
             )}
             {paged ? (
               <div
