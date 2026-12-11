@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Bone } from "@/components/Skeleton";
 import { chordSegments, chordedText } from "@/lib/chordpro";
 import { friendlyError } from "@/lib/errors";
@@ -21,13 +21,25 @@ interface Prefs {
   dark: boolean;
   cols: boolean;
   order: boolean;
+  /** Long songs turn pages instead of scrolling. */
+  paged: boolean;
   awake: boolean;
   capo: number;
 }
 const PREFS_KEY = "music-stand";
 const defaultPrefs = (): Prefs => {
   const narrow = typeof window !== "undefined" && window.innerWidth < 640;
-  return { lang: "main", chords: true, size: narrow ? 17 : 23, dark: true, cols: !narrow, order: true, awake: true, capo: 0 };
+  return {
+    lang: "main",
+    chords: true,
+    size: narrow ? 17 : 23,
+    dark: true,
+    cols: !narrow,
+    order: true,
+    paged: true,
+    awake: true,
+    capo: 0,
+  };
 };
 function readPrefs(): Prefs {
   const base = defaultPrefs();
@@ -47,7 +59,6 @@ function savePrefs(p: Prefs) {
 }
 
 /* ------------------------------ Song data ------------------------------ */
-
 
 /** Short labels for the song order: Verse 1 → V1, Chorus → C, Coro 2 → C2, Bridge → B. */
 function shortName(name: string): string {
@@ -87,7 +98,10 @@ function orderChips(song: Song): { section: Section; times: number }[] {
 function StandLine({ line, steps, flats, chords }: { line: string; steps: number; flats: boolean; chords: boolean }) {
   const segs = chordSegments(line);
   const hasAny = chords && segs.some((s) => s.chord);
-  const plain = segs.map((s) => s.text).join("").replace(/[​ ]/g, " ");
+  const plain = segs
+    .map((s) => s.text)
+    .join("")
+    .replace(/[​ ]/g, " ");
   if (!hasAny) return <div className="mb-2 whitespace-pre-wrap leading-snug">{plain.trim() ? plain : " "}</div>;
   return (
     <div className="mb-2 leading-none">
@@ -182,7 +196,19 @@ function Segmented<T extends string>({
   );
 }
 
-function Stepper({ label, value, onDown, onUp, mono = true }: { label?: string; value: string; onDown: () => void; onUp: () => void; mono?: boolean }) {
+function Stepper({
+  label,
+  value,
+  onDown,
+  onUp,
+  mono = true,
+}: {
+  label?: string;
+  value: string;
+  onDown: () => void;
+  onUp: () => void;
+  mono?: boolean;
+}) {
   return (
     <div className="inline-flex items-center overflow-hidden rounded-lg border border-border bg-surface text-sm">
       {label && <span className="pl-2.5 pr-1 text-[10px] font-semibold uppercase tracking-wider text-muted">{label}</span>}
@@ -215,7 +241,10 @@ function Toggle({ label, on, onChange }: { label: string; on: boolean; onChange:
 }
 
 /** Browser full screen for the whole stand. iPhone Safari has no full screen for web pages. */
-type FsDoc = Document & { webkitFullscreenElement?: Element | null; webkitExitFullscreen?: () => Promise<void> };
+type FsDoc = Document & {
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => Promise<void>;
+};
 type FsEl = HTMLElement & { webkitRequestFullscreen?: () => Promise<void> };
 function useFullscreen() {
   const [supported, setSupported] = useState(false);
@@ -247,11 +276,7 @@ function useFullscreen() {
 function FullscreenIcon({ exit }: { exit: boolean }) {
   return (
     <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden>
-      {exit ? (
-        <path d="M6 2v4H2M10 2v4h4M6 14v-4H2M10 14v-4h4" />
-      ) : (
-        <path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4" />
-      )}
+      {exit ? <path d="M6 2v4H2M10 2v4h4M6 14v-4H2M10 14v-4h4" /> : <path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4" />}
     </svg>
   );
 }
@@ -295,27 +320,56 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
   }, [endpoint]);
 
   const current = songs?.[index] ?? null;
+  // Pages: the chart flows into columns of the screen's height; each page is one screen wide.
+  const [page, setPage] = useState(0);
+  const [pages, setPages] = useState(1);
+  const [box, setBox] = useState({ w: 0, h: 0 });
+  const pagerRef = useRef<HTMLDivElement>(null);
+  const flowRef = useRef<HTMLDivElement>(null);
+  const GAP = 40;
+  const step = box.w + GAP;
+  const paged = Boolean(prefs?.paged);
   const go = useCallback(
     (i: number) => {
       if (!songs) return;
       setIndex(Math.max(0, Math.min(songs.length - 1, i)));
+      setPage(0);
       scroller.current?.scrollTo({ top: 0 });
     },
     [songs],
   );
 
-  // Arrow keys / Page keys change songs.
+  /** Next/previous page, moving on to the next/previous song at either end. */
+  const turn = useCallback(
+    (dir: 1 | -1) => {
+      if (paged && dir === 1 && page < pages - 1) return setPage(page + 1);
+      if (paged && dir === -1 && page > 0) return setPage(page - 1);
+      go(index + dir);
+    },
+    [paged, page, pages, go, index],
+  );
+
+  // Arrow keys / Page keys turn pages, then change songs.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.closest("input, select, textarea")) return;
-      if (e.key === "ArrowRight") go(index + 1);
-      if (e.key === "ArrowLeft") go(index - 1);
+      // Page turner pedals usually send arrows or Page Up/Down.
+      const fwd = ["ArrowRight", "PageDown"].concat(paged ? ["ArrowDown", " "] : []);
+      const back = ["ArrowLeft", "PageUp"].concat(paged ? ["ArrowUp"] : []);
+      if (fwd.includes(e.key)) {
+        e.preventDefault();
+        turn(1);
+      }
+      if (back.includes(e.key)) {
+        e.preventDefault();
+        turn(-1);
+      }
       if (e.key === "Escape") setDrawer(false);
       if (e.key === "f" || e.key === "F") toggleFull();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [go, index, toggleFull]);
+  }, [turn, paged, toggleFull]);
 
   // Keep the screen awake while the stand is open (where the browser allows it).
   useEffect(() => {
@@ -349,8 +403,86 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
     const times = new Map<string, number>();
     for (const s of playOrder(song)) times.set(s.id, (times.get(s.id) ?? 0) + 1);
     const hasSecond = song.sections.some((s) => s.slides.some((sl) => sl[otherLang(song.sourceLang)].trim()));
-    return { song, key, shapes, steps, flats, mode, chips, times, hasSecond, offset };
+    return {
+      song,
+      key,
+      shapes,
+      steps,
+      flats,
+      mode,
+      chips,
+      times,
+      hasSecond,
+      offset,
+    };
   }, [current, prefs, offsets]);
+
+  // Measure the page area, and how many pages the chart needs at this size.
+  useLayoutEffect(() => {
+    const el = pagerRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setBox({ w: el.clientWidth, h: el.clientHeight }));
+    ro.observe(el);
+    setBox({ w: el.clientWidth, h: el.clientHeight });
+    return () => ro.disconnect();
+  }, [paged, view]);
+  useLayoutEffect(() => {
+    const flow = flowRef.current;
+    if (!paged || !flow || !box.w) return setPages(1);
+    const left = flow.getBoundingClientRect().left + page * step;
+    let right = 0;
+    for (const child of Array.from(flow.children))
+      for (const r of Array.from(child.getClientRects())) right = Math.max(right, r.right - left);
+    const n = Math.max(1, Math.ceil((right - 1) / step));
+    setPages(n);
+    if (page > n - 1) setPage(n - 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paged, view, box, prefs?.size, prefs?.chords, prefs?.cols]);
+
+  /** Show a section: its page when paged, else scroll to it. */
+  const showSection = (id: string) => {
+    const el = document.getElementById(`sec-${id}`);
+    const flow = flowRef.current;
+    if (!el) return;
+    if (!paged || !flow) return el.scrollIntoView({ behavior: "smooth", block: "start" });
+    const x = el.getClientRects()[0]?.left - (flow.getBoundingClientRect().left + page * step);
+    setPage(Math.max(0, Math.min(pages - 1, Math.floor((x + 1) / step))));
+  };
+
+  // Tap the left or right side of the chart, or swipe, to turn pages.
+  const touch = useRef<{ x: number; y: number } | null>(null);
+  const onChartClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest("button, a")) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    const f = (e.clientX - r.left) / r.width;
+    if (f < 0.33) turn(-1);
+    else if (f > 0.67) turn(1);
+  };
+  const onTouchStart = (e: React.TouchEvent) => (touch.current = { x: e.touches[0].clientX, y: e.touches[0].clientY });
+  const onTouchEnd = (e: React.TouchEvent) => {
+    const t = touch.current;
+    touch.current = null;
+    if (!t) return;
+    const dx = e.changedTouches[0].clientX - t.x;
+    const dy = e.changedTouches[0].clientY - t.y;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) turn(dx < 0 ? 1 : -1);
+  };
+  const twoCols = Boolean(prefs?.cols) && box.w >= 700;
+  const sectionBlocks =
+    view &&
+    prefs &&
+    view.song.sections.map((s) => (
+      <SectionBlock
+        key={s.id}
+        section={s}
+        times={view.times.get(s.id) ?? 1}
+        main={view.song.sourceLang}
+        mode={view.mode}
+        steps={view.steps}
+        flats={view.flats}
+        chords={prefs.chords}
+      />
+    ));
 
   const next = songs?.[index + 1];
   const theme = prefs?.dark ? "stand stand-dark" : "stand";
@@ -412,12 +544,7 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
         </div>
         {view && prefs && (
           <>
-            <Stepper
-              label="Key"
-              value={view.key || "—"}
-              onDown={() => setOffset(-1)}
-              onUp={() => setOffset(1)}
-            />
+            <Stepper label="Key" value={view.key || "—"} onDown={() => setOffset(-1)} onUp={() => setOffset(1)} />
             <div className="hidden md:block">
               <Segmented
                 label="Language"
@@ -438,10 +565,20 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
               />
             </div>
             <div className="hidden md:inline-flex overflow-hidden rounded-lg border border-border bg-surface text-sm">
-              <button type="button" className="px-3 py-1.5 hover:bg-surface-2" onClick={() => setPrefs({ size: Math.max(12, prefs.size - 2) })} aria-label="Smaller text">
+              <button
+                type="button"
+                className="px-3 py-1.5 hover:bg-surface-2"
+                onClick={() => setPrefs({ size: Math.max(12, prefs.size - 2) })}
+                aria-label="Smaller text"
+              >
                 A−
               </button>
-              <button type="button" className="border-l border-border px-3 py-1.5 hover:bg-surface-2" onClick={() => setPrefs({ size: Math.min(48, prefs.size + 2) })} aria-label="Larger text">
+              <button
+                type="button"
+                className="border-l border-border px-3 py-1.5 hover:bg-surface-2"
+                onClick={() => setPrefs({ size: Math.min(48, prefs.size + 2) })}
+                aria-label="Larger text"
+              >
                 A+
               </button>
             </div>
@@ -481,7 +618,9 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
                 aria-current={i === index ? "true" : undefined}
                 onClick={() => go(i)}
                 className={`inline-flex shrink-0 items-center gap-2 rounded-full border px-3 py-1 text-[13px] transition-colors ${
-                  i === index ? "border-accent bg-accent/12 font-semibold text-foreground" : "border-border text-muted hover:text-foreground"
+                  i === index
+                    ? "border-accent bg-accent/12 font-semibold text-foreground"
+                    : "border-border text-muted hover:text-foreground"
                 }`}
               >
                 <span className="font-mono text-[11px]">{i + 1}</span>
@@ -494,7 +633,10 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
       )}
 
       {/* Chart */}
-      <main ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
+      <main
+        ref={scroller}
+        className={`min-h-0 flex-1 px-4 py-4 sm:px-6 ${paged && view ? "flex flex-col overflow-hidden" : "overflow-y-auto"}`}
+      >
         {!songs || !prefs ? (
           <div className="space-y-3" role="status" aria-label="Loading the Music Stand">
             <Bone className="h-7 w-72 max-w-full" />
@@ -521,10 +663,12 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
         ) : !view ? (
           <div className="card mx-auto mt-10 max-w-md space-y-1 text-center">
             <div className="font-semibold">{current?.item.title}</div>
-            <p className="text-sm text-muted">{current?.error ?? "No chord chart or lyrics for this song in Planning Center or on the site."}</p>
+            <p className="text-sm text-muted">
+              {current?.error ?? "No chord chart or lyrics for this song in Planning Center or on the site."}
+            </p>
           </div>
         ) : (
-          <article>
+          <article className={paged ? "flex min-h-0 flex-1 flex-col" : ""}>
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <h1 className="text-2xl font-semibold tracking-tight sm:text-[26px]">{view.song.title}</h1>
               {view.song.translatedTitle && <span className="text-sm text-muted">{view.song.translatedTitle}</span>}
@@ -537,13 +681,17 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
                 </span>
               )}
               {view.song.bpm && <span className="rounded-full bg-surface-2 px-2 py-0.5 text-muted">{view.song.bpm} BPM</span>}
-              {view.song.timeSignature && <span className="rounded-full bg-surface-2 px-2 py-0.5 text-muted">{view.song.timeSignature}</span>}
+              {view.song.timeSignature && (
+                <span className="rounded-full bg-surface-2 px-2 py-0.5 text-muted">{view.song.timeSignature}</span>
+              )}
               {view.song.artist && <span className="rounded-full bg-surface-2 px-2 py-0.5 text-muted">{view.song.artist}</span>}
               {current?.item.arrangementName && (
                 <span className="rounded-full bg-surface-2 px-2 py-0.5 text-muted">Arrangement: {current.item.arrangementName}</span>
               )}
               {current?.source === "pco" && !shared && (
-                <span className="rounded-full bg-warning/12 px-2 py-0.5 font-medium text-warning">Planning Center chart · not on the site</span>
+                <span className="rounded-full bg-warning/12 px-2 py-0.5 font-medium text-warning">
+                  Planning Center chart · not on the site
+                </span>
               )}
               {view.mode !== view.song.sourceLang && !view.hasSecond && (
                 <span className="rounded-full bg-warning/12 px-2 py-0.5 font-medium text-warning">No translation yet</span>
@@ -556,7 +704,7 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
                     key={i}
                     type="button"
                     title={`Go to ${c.section.name}`}
-                    onClick={() => document.getElementById(`sec-${c.section.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" })}
+                    onClick={() => showSection(c.section.id)}
                     className="rounded-md border border-border px-1.5 py-0.5 text-[11px] font-semibold text-muted hover:border-accent hover:text-accent"
                   >
                     {shortName(c.section.name)}
@@ -565,23 +713,56 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
                 ))}
               </div>
             )}
-            <div
-              className={`mt-5 ${prefs.cols ? "md:columns-2 md:gap-10" : ""}`}
-              style={{ fontSize: `${prefs.size}px` }}
-            >
-              {view.song.sections.map((s) => (
-                <SectionBlock
-                  key={s.id}
-                  section={s}
-                  times={view.times.get(s.id) ?? 1}
-                  main={view.song.sourceLang}
-                  mode={view.mode}
-                  steps={view.steps}
-                  flats={view.flats}
-                  chords={prefs.chords}
-                />
-              ))}
-            </div>
+            {paged ? (
+              <div
+                ref={pagerRef}
+                className="relative mt-4 min-h-0 flex-1 cursor-default select-none overflow-hidden"
+                onClick={onChartClick}
+                onTouchStart={onTouchStart}
+                onTouchEnd={onTouchEnd}
+              >
+                <div
+                  ref={flowRef}
+                  className="transition-transform duration-200 ease-out"
+                  style={{
+                    fontSize: `${prefs.size}px`,
+                    width: box.w || "100%",
+                    height: Math.max(box.h - 28, 100),
+                    columnCount: twoCols ? 2 : 1,
+                    columnGap: GAP,
+                    columnFill: "auto",
+                    transform: `translateX(${-page * step}px)`,
+                  }}
+                >
+                  {sectionBlocks}
+                </div>
+                {pages > 1 && (
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 flex h-7 items-center justify-center gap-2 text-xs text-muted">
+                    {Array.from({ length: pages }, (_, i) => (
+                      <span key={i} className={`h-1.5 w-1.5 rounded-full ${i === page ? "bg-accent" : "bg-border"}`} />
+                    ))}
+                    <span className="ml-1 font-medium">
+                      Page {page + 1} of {pages}
+                    </span>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className={`mt-5 ${prefs.cols ? "md:columns-2 md:gap-10" : ""}`} style={{ fontSize: `${prefs.size}px` }}>
+                {view.song.sections.map((s) => (
+                  <SectionBlock
+                    key={s.id}
+                    section={s}
+                    times={view.times.get(s.id) ?? 1}
+                    main={view.song.sourceLang}
+                    mode={view.mode}
+                    steps={view.steps}
+                    flats={view.flats}
+                    chords={prefs.chords}
+                  />
+                ))}
+              </div>
+            )}
           </article>
         )}
       </main>
@@ -589,8 +770,14 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
       {/* Footer */}
       {songs && songs.length > 0 && (
         <footer className="flex items-center gap-2 border-t border-border bg-surface px-3 py-2 text-sm sm:px-4">
-          <button type="button" className="btn" disabled={index === 0} onClick={() => go(index - 1)} aria-label="Previous song">
-            ‹ <span className="hidden sm:inline">Prev</span>
+          <button
+            type="button"
+            className="btn"
+            disabled={index === 0 && page === 0}
+            onClick={() => turn(-1)}
+            aria-label={paged && page > 0 ? "Previous page" : "Previous song"}
+          >
+            ‹ <span className="hidden sm:inline">{paged && page > 0 ? "Back" : "Prev"}</span>
           </button>
           <span className="hidden text-muted sm:inline">
             Song {index + 1} of {songs.length}
@@ -604,14 +791,21 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
             {next ? (
               <>
                 Next: <b className="text-foreground">{next.item.title}</b>
-                {(next.song?.key || next.item.key) && ` · ${next.song?.key ? transposeKey(next.song.key, offsets[next.item.id] ?? 0) : next.item.key}`}
+                {(next.song?.key || next.item.key) &&
+                  ` · ${next.song?.key ? transposeKey(next.song.key, offsets[next.item.id] ?? 0) : next.item.key}`}
               </>
             ) : (
               "Last song"
             )}
           </span>
-          <button type="button" className="btn btn-primary" disabled={!next} onClick={() => go(index + 1)} aria-label="Next song">
-            <span className="hidden sm:inline">Next song</span> ›
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!next && !(paged && page < pages - 1)}
+            onClick={() => turn(1)}
+            aria-label={paged && page < pages - 1 ? "Next page" : "Next song"}
+          >
+            <span className="hidden sm:inline">{paged && page < pages - 1 ? "Next page" : "Next song"}</span> ›
           </button>
         </footer>
       )}
@@ -650,7 +844,9 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-semibold">{s.item.title}</span>
                     <span className="block truncate text-xs text-muted">
-                      {[s.song?.artist, s.item.arrangementName, s.source === "pco" && !shared ? "Planning Center chart" : null].filter(Boolean).join(" · ") || " "}
+                      {[s.song?.artist, s.item.arrangementName, s.source === "pco" && !shared ? "Planning Center chart" : null]
+                        .filter(Boolean)
+                        .join(" · ") || " "}
                     </span>
                   </span>
                   {k && <span className="rounded-full bg-surface-2 px-2 py-0.5 font-mono text-xs font-bold">{k}</span>}
@@ -679,13 +875,26 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
               </div>
               <div className="flex items-center justify-between gap-3 text-sm">
                 Text size
-                <Stepper value={String(prefs.size)} mono={false} onDown={() => setPrefs({ size: Math.max(12, prefs.size - 2) })} onUp={() => setPrefs({ size: Math.min(48, prefs.size + 2) })} />
+                <Stepper
+                  value={String(prefs.size)}
+                  mono={false}
+                  onDown={() => setPrefs({ size: Math.max(12, prefs.size - 2) })}
+                  onUp={() => setPrefs({ size: Math.min(48, prefs.size + 2) })}
+                />
               </div>
             </div>
             <div>
               <Toggle label="Dark stage mode" on={prefs.dark} onChange={(v) => setPrefs({ dark: v })} />
               <Toggle label="Two columns (tablet and larger)" on={prefs.cols} onChange={(v) => setPrefs({ cols: v })} />
               <Toggle label="Show song order" on={prefs.order} onChange={(v) => setPrefs({ order: v })} />
+              <Toggle
+                label="Turn pages instead of scrolling"
+                on={prefs.paged}
+                onChange={(v) => {
+                  setPage(0);
+                  setPrefs({ paged: v });
+                }}
+              />
               <Toggle label="Keep screen awake" on={prefs.awake} onChange={(v) => setPrefs({ awake: v })} />
               {full.supported ? (
                 <Toggle label="Full screen" on={full.on} onChange={full.toggle} />
@@ -696,11 +905,17 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
               )}
               <div className="flex items-center justify-between gap-3 py-1.5 text-sm">
                 Capo
-                <Stepper value={String(prefs.capo)} mono={false} onDown={() => setPrefs({ capo: Math.max(0, prefs.capo - 1) })} onUp={() => setPrefs({ capo: Math.min(9, prefs.capo + 1) })} />
+                <Stepper
+                  value={String(prefs.capo)}
+                  mono={false}
+                  onDown={() => setPrefs({ capo: Math.max(0, prefs.capo - 1) })}
+                  onUp={() => setPrefs({ capo: Math.min(9, prefs.capo + 1) })}
+                />
               </div>
             </div>
             <p className="mt-auto text-xs text-muted">
-              These settings are saved on this device only. Key changes reset when you reopen the stand. Use ← → keys to change songs.
+              These settings are saved on this device only. Key changes reset when you reopen the stand. Tap the sides of the chart, swipe,
+              or use ← → (or a page turner pedal) to turn pages.
             </p>
           </aside>
         </>
