@@ -150,3 +150,9 @@ body {
   color: var(--foreground);
   color-scheme: light;
 }
+
+/* Music Stand metronome pulse */
+@keyframes stand-pulse {
+  from { opacity: 1; }
+  to { opacity: 0.15; }
+}

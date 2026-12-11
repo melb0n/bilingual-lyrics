@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Bone } from "@/components/Skeleton";
+import { beatsPerBar, useMetronome, useTapTempo } from "@/components/useMetronome";
 import { chordSegments, chordedText } from "@/lib/chordpro";
 import { friendlyError } from "@/lib/errors";
 import type { PcoPlan } from "@/lib/pco";
@@ -23,6 +24,8 @@ interface Prefs {
   order: boolean;
   /** Long songs turn pages instead of scrolling. */
   paged: boolean;
+  /** Metronome clicks out loud (off: silent, visual beat only). */
+  click: boolean;
   awake: boolean;
   capo: number;
 }
@@ -37,6 +40,7 @@ const defaultPrefs = (): Prefs => {
     cols: !narrow,
     order: true,
     paged: true,
+    click: true,
     awake: true,
     capo: 0,
   };
@@ -273,6 +277,16 @@ function useFullscreen() {
   return { supported, on, toggle };
 }
 
+function MetronomeIcon() {
+  return (
+    <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" aria-hidden>
+      <path d="M6 1.5h4l3 13H3z" />
+      <path d="M8 11 12 3.5" />
+      <path d="M4.5 9h7" />
+    </svg>
+  );
+}
+
 function FullscreenIcon({ exit }: { exit: boolean }) {
   return (
     <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden>
@@ -468,6 +482,17 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
     if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) turn(dx < 0 ? 1 : -1);
   };
   const twoCols = Boolean(prefs?.cols) && box.w >= 700;
+
+  // Metronome: the song's BPM, adjustable per song for this visit. It stops when the song changes.
+  const [tempos, setTempos] = useState<Record<string, number>>({});
+  const songBpm = Math.round(parseFloat(view?.song.bpm ?? "")) || 0;
+  const bpm = (current && tempos[current.item.id]) || songBpm;
+  const beats = beatsPerBar(view?.song.timeSignature);
+  const metro = useMetronome(bpm || 100, beats, prefs?.click ?? true);
+  const stopMetro = metro.stop;
+  useEffect(() => stopMetro(), [index, stopMetro]);
+  const tap = useTapTempo();
+  const setBpm = (v: number) => current && setTempos((t) => ({ ...t, [current.item.id]: Math.min(Math.max(Math.round(v), 30), 300) }));
   const sectionBlocks =
     view &&
     prefs &&
@@ -544,6 +569,33 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
         </div>
         {view && prefs && (
           <>
+            {bpm > 0 && (
+              <button
+                type="button"
+                onClick={metro.toggle}
+                aria-pressed={metro.running}
+                aria-label={metro.running ? `Stop metronome (${bpm} BPM)` : `Start metronome at ${bpm} BPM`}
+                title={metro.running ? "Stop metronome" : "Start metronome"}
+                className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-sm font-semibold transition-colors ${
+                  metro.running ? "border-accent bg-accent/15" : "border-border bg-surface hover:bg-surface-2"
+                }`}
+              >
+                <MetronomeIcon />
+                <span className="font-mono tabular-nums">{bpm}</span>
+                {metro.running && (
+                  <span className="ml-0.5 hidden gap-1 sm:flex" aria-hidden>
+                    {Array.from({ length: beats }, (_, i) => (
+                      <span
+                        key={i}
+                        className={`h-2 w-2 rounded-full transition-colors duration-75 ${
+                          i === metro.beat ? (i === 0 ? "bg-[var(--chord)]" : "bg-accent") : "bg-border"
+                        }`}
+                      />
+                    ))}
+                  </span>
+                )}
+              </button>
+            )}
             <Stepper label="Key" value={view.key || "—"} onDown={() => setOffset(-1)} onUp={() => setOffset(1)} />
             <div className="hidden md:block">
               <Segmented
@@ -605,6 +657,16 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
           ☰
         </button>
       </header>
+
+      {/* Metronome pulse: a bar the whole band can see, restarting its fade on every beat */}
+      {metro.running && (
+        <div
+          aria-hidden
+          key={metro.beat < 0 ? "idle" : `beat-${metro.beat}-${metro.count}`}
+          className={`h-1 shrink-0 ${metro.beat === 0 ? "bg-[var(--chord)]" : "bg-accent"} ${metro.beat < 0 ? "opacity-0" : ""}`}
+          style={metro.beat < 0 ? undefined : { animation: "stand-pulse 0.3s ease-out forwards" }}
+        />
+      )}
 
       {/* Song tabs */}
       {songs && songs.length > 0 && (
@@ -853,6 +915,49 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
                 </button>
               );
             })}
+
+            {view && (
+              <>
+                <div className="mt-2 text-[11px] font-bold uppercase tracking-wider text-muted">Metronome</div>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-3 text-sm">
+                    <span>
+                      Tempo
+                      {songBpm > 0 && bpm !== songBpm && (
+                        <button
+                          type="button"
+                          className="ml-2 text-xs text-accent underline"
+                          onClick={() => current && setTempos((t) => ({ ...t, [current.item.id]: 0 }))}
+                        >
+                          reset to {songBpm}
+                        </button>
+                      )}
+                    </span>
+                    <Stepper value={bpm ? String(bpm) : "—"} mono={false} onDown={() => setBpm((bpm || 100) - 1)} onUp={() => setBpm((bpm || 100) + 1)} />
+                  </div>
+                  <div className="flex gap-2">
+                    <button type="button" className={`btn btn-sm flex-1 ${metro.running ? "btn-primary" : ""}`} onClick={metro.toggle}>
+                      {metro.running ? "■ Stop" : `▶ Start${bpm ? "" : " at 100"}`}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm flex-1"
+                      onClick={() => {
+                        const t = tap();
+                        if (t) setBpm(t);
+                      }}
+                    >
+                      Tap tempo
+                    </button>
+                  </div>
+                  <p className="text-xs text-muted">
+                    {beats} beats per bar{view.song.timeSignature ? ` (${view.song.timeSignature})` : ""}, first beat accented.
+                    {!songBpm && " This song has no BPM saved."}
+                  </p>
+                  <Toggle label="Click sound (off: flash only)" on={prefs.click} onChange={(v) => setPrefs({ click: v })} />
+                </div>
+              </>
+            )}
 
             <div className="mt-2 text-[11px] font-bold uppercase tracking-wider text-muted">Display</div>
             <div className="space-y-2">
