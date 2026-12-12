@@ -112,7 +112,12 @@ function StandLine({ line, steps, flats, chords }: { line: string; steps: number
   const segs = chordSegments(line);
   const hasAny = chords && segs.some((s) => s.chord);
   const plain = cleanSpaces(segs.map((s) => s.text).join(""));
-  if (!hasAny) return <div className="mb-2 break-inside-avoid whitespace-pre-wrap leading-snug [overflow-wrap:anywhere]">{plain.trim() ? plain : "\u00a0"}</div>;
+  if (!hasAny)
+    return (
+      <div className="mb-2 break-inside-avoid whitespace-pre-wrap leading-snug [overflow-wrap:anywhere]">
+        {plain.trim() ? plain : "\u00a0"}
+      </div>
+    );
 
   // Split into pieces at spaces, then glue pieces into whole words (a chord can sit mid-word).
   const pieces: { chord?: string; text: string }[] = [];
@@ -308,7 +313,16 @@ function useFullscreen() {
 
 function MetronomeIcon() {
   return (
-    <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" aria-hidden>
+    <svg
+      viewBox="0 0 16 16"
+      className="h-4 w-4"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinejoin="round"
+      strokeLinecap="round"
+      aria-hidden
+    >
       <path d="M6 1.5h4l3 13H3z" />
       <path d="M8 11 12 3.5" />
       <path d="M4.5 9h7" />
@@ -544,6 +558,31 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
     const dy = e.changedTouches[0].clientY - t.y;
     if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) turn(dx < 0 ? 1 : -1);
   };
+  const partsNav = view && prefs?.order && view.chips.length > 1 && (
+    <nav
+      aria-label="Song parts"
+      className={`flex flex-wrap items-center gap-1.5 ${paged ? "sm:justify-end" : "sticky -top-4 z-10 -mx-4 mt-3 bg-background px-4 py-2 sm:-mx-6 sm:px-6"}`}
+    >
+      {view.chips.map((c, i) => {
+        const here = onScreen.has(c.section.id);
+        return (
+          <button
+            key={i}
+            type="button"
+            title={`${here ? "On screen: " : "Go to "}${c.section.name}`}
+            aria-current={here ? "location" : undefined}
+            onClick={() => showSection(c.section.id)}
+            className={`rounded-md border px-2 py-1 text-xs font-semibold transition-colors ${
+              here ? "border-accent bg-accent text-[var(--accent-fg)]" : "border-border text-muted hover:border-accent hover:text-accent"
+            }`}
+          >
+            {shortName(c.section.name)}
+            {c.times > 1 && ` ×${c.times}`}
+          </button>
+        );
+      })}
+    </nav>
+  );
   const twoCols = Boolean(prefs?.cols) && box.w >= 700;
 
   // Metronome: the song's BPM, adjustable per song for this visit. It stops when the song changes.
@@ -794,61 +833,42 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
           </div>
         ) : (
           <article className={paged ? "flex min-h-0 flex-1 flex-col" : ""}>
-            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-              <h1 className="text-2xl font-semibold tracking-tight sm:text-[26px]">{view.song.title}</h1>
-              {view.song.translatedTitle && <span className="text-sm text-muted">{view.song.translatedTitle}</span>}
+            {/* Title on the left; details and song parts on the right when there's room, else below. */}
+            <div className="flex flex-wrap items-start gap-x-6 gap-y-2">
+              <div className="min-w-0">
+                <h1 className="text-2xl font-semibold leading-tight tracking-tight sm:text-[26px]">{view.song.title}</h1>
+                {view.song.translatedTitle && <div className="mt-0.5 text-sm text-muted">{view.song.translatedTitle}</div>}
+              </div>
+              <div className="flex min-w-[min(100%,18rem)] flex-1 flex-col gap-2 sm:items-end">
+                <div className="flex flex-wrap gap-1.5 text-xs sm:justify-end">
+                  {view.key && (
+                    <span className="rounded-full bg-surface-2 px-2 py-0.5 font-semibold">
+                      Key of <span className="font-mono">{view.key}</span>
+                      {prefs.capo > 0 && ` · capo ${prefs.capo} (${view.shapes} shapes)`}
+                    </span>
+                  )}
+                  {view.song.bpm && <span className="rounded-full bg-surface-2 px-2 py-0.5 text-muted">{view.song.bpm} BPM</span>}
+                  {view.song.timeSignature && (
+                    <span className="rounded-full bg-surface-2 px-2 py-0.5 text-muted">{view.song.timeSignature}</span>
+                  )}
+                  {view.song.artist && <span className="rounded-full bg-surface-2 px-2 py-0.5 text-muted">{view.song.artist}</span>}
+                  {current?.item.arrangementName && (
+                    <span className="rounded-full bg-surface-2 px-2 py-0.5 text-muted">Arrangement: {current.item.arrangementName}</span>
+                  )}
+                  {current?.source === "pco" && !shared && (
+                    <span className="rounded-full bg-warning/12 px-2 py-0.5 font-medium text-warning">
+                      Planning Center chart · not on the site
+                    </span>
+                  )}
+                  {view.mode !== view.song.sourceLang && !view.hasSecond && (
+                    <span className="rounded-full bg-warning/12 px-2 py-0.5 font-medium text-warning">No translation yet</span>
+                  )}
+                </div>
+                {paged && partsNav}
+              </div>
             </div>
-            <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
-              {view.key && (
-                <span className="rounded-full bg-surface-2 px-2 py-0.5 font-semibold">
-                  Key of <span className="font-mono">{view.key}</span>
-                  {prefs.capo > 0 && ` · capo ${prefs.capo} (${view.shapes} shapes)`}
-                </span>
-              )}
-              {view.song.bpm && <span className="rounded-full bg-surface-2 px-2 py-0.5 text-muted">{view.song.bpm} BPM</span>}
-              {view.song.timeSignature && (
-                <span className="rounded-full bg-surface-2 px-2 py-0.5 text-muted">{view.song.timeSignature}</span>
-              )}
-              {view.song.artist && <span className="rounded-full bg-surface-2 px-2 py-0.5 text-muted">{view.song.artist}</span>}
-              {current?.item.arrangementName && (
-                <span className="rounded-full bg-surface-2 px-2 py-0.5 text-muted">Arrangement: {current.item.arrangementName}</span>
-              )}
-              {current?.source === "pco" && !shared && (
-                <span className="rounded-full bg-warning/12 px-2 py-0.5 font-medium text-warning">
-                  Planning Center chart · not on the site
-                </span>
-              )}
-              {view.mode !== view.song.sourceLang && !view.hasSecond && (
-                <span className="rounded-full bg-warning/12 px-2 py-0.5 font-medium text-warning">No translation yet</span>
-              )}
-            </div>
-            {prefs.order && view.chips.length > 1 && (
-              <nav
-                aria-label="Song parts"
-                className={`mt-3 flex flex-wrap items-center gap-1.5 ${paged ? "" : "sticky -top-4 z-10 -mx-4 bg-background px-4 py-2 sm:-mx-6 sm:px-6"}`}
-              >
-                {view.chips.map((c, i) => {
-                  const here = onScreen.has(c.section.id);
-                  return (
-                    <button
-                      key={i}
-                      type="button"
-                      title={`${here ? "On screen: " : "Go to "}${c.section.name}`}
-                      aria-current={here ? "location" : undefined}
-                      onClick={() => showSection(c.section.id)}
-                      className={`rounded-md border px-2 py-1 text-xs font-semibold transition-colors ${
-                        here
-                          ? "border-accent bg-accent text-[var(--accent-fg)]"
-                          : "border-border text-muted hover:border-accent hover:text-accent"
-                      }`}
-                    >
-                      {shortName(c.section.name)}
-                      {c.times > 1 && ` ×${c.times}`}
-                    </button>
-                  );
-                })}
-              </nav>
-            )}
+            {!paged && partsNav}
+
             {paged ? (
               <div
                 ref={pagerRef}
@@ -1007,7 +1027,12 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
                         </button>
                       )}
                     </span>
-                    <Stepper value={bpm ? String(bpm) : "—"} mono={false} onDown={() => setBpm((bpm || 100) - 1)} onUp={() => setBpm((bpm || 100) + 1)} />
+                    <Stepper
+                      value={bpm ? String(bpm) : "—"}
+                      mono={false}
+                      onDown={() => setBpm((bpm || 100) - 1)}
+                      onUp={() => setBpm((bpm || 100) + 1)}
+                    />
                   </div>
                   <div className="flex gap-2">
                     <button type="button" className={`btn btn-sm flex-1 ${metro.running ? "btn-primary" : ""}`} onClick={metro.toggle}>
