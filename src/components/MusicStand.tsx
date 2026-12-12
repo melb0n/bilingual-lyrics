@@ -101,22 +101,49 @@ function orderChips(song: Song): { section: Section; times: number }[] {
 /* ------------------------------- Display ------------------------------- */
 
 /** One line with chords above the syllables they're played on. */
+/** Zero-width and wide spaces used by the slide format, shown as normal spaces. */
+const cleanSpaces = (t: string) => t.replace(/[\u200b\u2001]/g, " ");
+
+/**
+ * One line with chords above the syllables they're played on. Long lines wrap between words (each
+ * chord stays on its word), so text never runs into the next column.
+ */
 function StandLine({ line, steps, flats, chords }: { line: string; steps: number; flats: boolean; chords: boolean }) {
   const segs = chordSegments(line);
   const hasAny = chords && segs.some((s) => s.chord);
-  const plain = segs
-    .map((s) => s.text)
-    .join("")
-    .replace(/[​ ]/g, " ");
-  if (!hasAny) return <div className="mb-2 whitespace-pre-wrap leading-snug">{plain.trim() ? plain : " "}</div>;
+  const plain = cleanSpaces(segs.map((s) => s.text).join(""));
+  if (!hasAny) return <div className="mb-2 break-inside-avoid whitespace-pre-wrap leading-snug [overflow-wrap:anywhere]">{plain.trim() ? plain : "\u00a0"}</div>;
+
+  // Split into pieces at spaces, then glue pieces into whole words (a chord can sit mid-word).
+  const pieces: { chord?: string; text: string }[] = [];
+  for (const s of segs) {
+    const parts = cleanSpaces(s.text).split(/(?<=\s)/);
+    parts.forEach((t, i) => pieces.push({ chord: i === 0 ? s.chord : undefined, text: t }));
+  }
+  const words: { chord?: string; text: string }[][] = [];
+  let word: { chord?: string; text: string }[] = [];
+  for (const p of pieces) {
+    if (!p.text && !p.chord) continue;
+    word.push(p);
+    if (/\s$/.test(p.text)) {
+      words.push(word);
+      word = [];
+    }
+  }
+  if (word.length) words.push(word);
+
   return (
-    <div className="mb-2 leading-none">
-      {segs.map((s, i) => (
-        <span key={i} className="inline-flex flex-col align-bottom">
-          <span className="h-[1.15em] whitespace-pre font-mono text-[0.82em] font-bold text-[var(--chord)]">
-            {s.chord ? `${transposeChord(s.chord, steps, flats)} ` : " "}
-          </span>
-          <span className="whitespace-pre leading-tight">{s.text.replace(/[​ ]/g, " ") || " "}</span>
+    <div className="mb-2 break-inside-avoid leading-none">
+      {words.map((w, i) => (
+        <span key={i} className="inline-flex max-w-full align-bottom">
+          {w.map((p, j) => (
+            <span key={j} className="inline-flex min-w-0 flex-col">
+              <span className="h-[1.15em] whitespace-pre font-mono text-[0.82em] font-bold text-[var(--chord)]">
+                {p.chord ? `${transposeChord(p.chord, steps, flats)} ` : " "}
+              </span>
+              <span className="whitespace-pre-wrap leading-tight [overflow-wrap:anywhere]">{p.text || " "}</span>
+            </span>
+          ))}
         </span>
       ))}
     </div>
@@ -161,9 +188,9 @@ function SectionBlock({
           ));
         }
         return lines.map((l, i) => (
-          <div key={`${slide.id}-${i}`}>
+          <div key={`${slide.id}-${i}`} className="break-inside-avoid">
             <StandLine line={l} steps={steps} flats={flats} chords={chords} />
-            {below[i]?.trim() && <div className="-mt-1 mb-2.5 text-[0.88em] text-[var(--second)]">{below[i]}</div>}
+            {below[i]?.trim() && <div className="-mt-1 mb-2.5 text-[0.88em] leading-snug text-[var(--second)]">{below[i]}</div>}
           </div>
         ));
       })}
