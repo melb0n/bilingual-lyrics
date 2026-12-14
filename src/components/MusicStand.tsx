@@ -10,7 +10,7 @@ import type { PcoPlan } from "@/lib/pco";
 import type { StandData, StandSong } from "@/lib/standTypes";
 import { playOrder } from "@/lib/repeats";
 import { keyDistance, transposeChord, transposeKey, usesFlats } from "@/lib/transpose";
-import { otherLang, type Lang, type Section, type Song } from "@/lib/types";
+import { LANG_NAMES, otherLang, type Lang, type Section, type Song } from "@/lib/types";
 
 /* ----------------------------- Preferences ----------------------------- */
 
@@ -28,6 +28,8 @@ interface Prefs {
   click: boolean;
   awake: boolean;
   capo: number;
+  /** With both languages: one under the other, or side by side like the Print sheet. */
+  layout: "stacked" | "side";
 }
 const PREFS_KEY = "music-stand";
 const defaultPrefs = (): Prefs => {
@@ -43,20 +45,23 @@ const defaultPrefs = (): Prefs => {
     click: true,
     awake: true,
     capo: 0,
+    layout: "stacked",
   };
 };
-function readPrefs(): Prefs {
-  const base = defaultPrefs();
+/** The solo stand (one song from the editor) keeps its own settings, starting side by side. */
+const SOLO_DEFAULTS: Partial<Prefs> = { lang: "both", layout: "side" };
+function readPrefs(key: string, start: Partial<Prefs> = {}): Prefs {
+  const base = { ...defaultPrefs(), ...start };
   try {
-    const saved = JSON.parse(localStorage.getItem(PREFS_KEY) ?? "null") as Partial<Prefs> | null;
+    const saved = JSON.parse(localStorage.getItem(key) ?? "null") as Partial<Prefs> | null;
     return saved ? { ...base, ...saved } : base;
   } catch {
     return base;
   }
 }
-function savePrefs(p: Prefs) {
+function savePrefs(key: string, p: Prefs) {
   try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(p));
+    localStorage.setItem(key, JSON.stringify(p));
   } catch {
     /* storage unavailable: settings last for this visit */
   }
@@ -163,6 +168,7 @@ function SectionBlock({
   steps,
   flats,
   chords,
+  side = false,
 }: {
   section: Section;
   times: number;
@@ -171,9 +177,35 @@ function SectionBlock({
   steps: number;
   flats: boolean;
   chords: boolean;
+  /** Both languages in two columns, line for line, each with its own chords. */
+  side?: boolean;
 }) {
   const primary: Lang = mode === "both" ? main : mode;
   const second = otherLang(primary);
+  if (side && mode === "both") {
+    return (
+      <section id={`sec-${section.id}`} className="mb-5 break-inside-avoid scroll-mt-16">
+        <h3 className="mb-1.5 text-[0.55em] font-bold uppercase tracking-[0.08em] text-accent">
+          {section.name}
+          {times > 1 && <span className="ml-1.5 font-medium normal-case tracking-normal text-muted">×{times}</span>}
+        </h3>
+        {section.slides.map((slide) => {
+          const left = slide[primary].trim() || slide.chords?.[primary] ? chordedText(slide, primary).split("\n") : [];
+          const right = slide[second].trim() || slide.chords?.[second] ? chordedText(slide, second).split("\n") : [];
+          return Array.from({ length: Math.max(left.length, right.length) }, (_, i) => (
+            <div key={`${slide.id}-${i}`} className="grid break-inside-avoid grid-cols-2 gap-x-[5%]">
+              <div className="min-w-0">
+                {left[i] !== undefined && <StandLine line={left[i]} steps={steps} flats={flats} chords={chords} />}
+              </div>
+              <div className="min-w-0 text-[var(--second)]">
+                {right[i] !== undefined && <StandLine line={right[i]} steps={steps} flats={flats} chords={chords} />}
+              </div>
+            </div>
+          ));
+        })}
+      </section>
+    );
+  }
   return (
     <section id={`sec-${section.id}`} className="mb-5 break-inside-avoid scroll-mt-16">
       <h3 className="mb-1.5 text-[0.55em] font-bold uppercase tracking-[0.08em] text-accent">
@@ -338,8 +370,53 @@ function FullscreenIcon({ exit }: { exit: boolean }) {
   );
 }
 
+/** Wrap one site song as a one-song "plan" for the solo stand. */
+function soloStand(song: Song): StandData {
+  return {
+    plan: {
+      id: song.id,
+      serviceTypeId: "",
+      serviceTypeName: song.title,
+      title: null,
+      seriesTitle: null,
+      dates: "",
+      sortDate: "",
+      itemsCount: 1,
+      url: "",
+    },
+    songs: [
+      {
+        item: {
+          id: song.id,
+          type: "song",
+          title: song.title,
+          length: null,
+          description: null,
+          songId: null,
+          arrangementId: null,
+          arrangementName: null,
+          key: song.key ?? null,
+        },
+        song,
+        source: "site",
+      },
+    ],
+  };
+}
+
 /** The Music Stand for one plan: chord charts for every song, in the keys chosen for the service. */
-export default function MusicStand({ endpoint, shared = false }: { endpoint: string; shared?: boolean }) {
+export default function MusicStand({
+  endpoint,
+  shared = false,
+  soloSongId,
+}: {
+  endpoint?: string;
+  shared?: boolean;
+  /** Solo stand: just this site song, opened from the editor. */
+  soloSongId?: string;
+}) {
+  const solo = Boolean(soloSongId);
+  const prefsKey = solo ? `${PREFS_KEY}-solo` : PREFS_KEY;
   const [plan, setPlan] = useState<PcoPlan | null>(null);
   const [songs, setSongs] = useState<StandSong[] | null>(null);
   const [error, setError] = useState("");
@@ -351,21 +428,22 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
   const toggleFull = full.toggle;
   const scroller = useRef<HTMLDivElement>(null);
 
-  useEffect(() => setPrefsState(readPrefs()), []);
+  useEffect(() => setPrefsState(readPrefs(prefsKey, solo ? SOLO_DEFAULTS : {})), [prefsKey, solo]);
   const setPrefs = (patch: Partial<Prefs>) =>
     setPrefsState((p) => {
       const next = { ...(p ?? defaultPrefs()), ...patch };
-      savePrefs(next);
+      savePrefs(prefsKey, next);
       return next;
     });
 
   // Load the plan and its songs (the site's version when there is one, else Planning Center's chart).
   useEffect(() => {
-    fetch(endpoint, { cache: "no-store" })
+    const url = soloSongId ? `/api/songs/${encodeURIComponent(soloSongId)}` : endpoint!;
+    fetch(url, { cache: "no-store" })
       .then(async (r) => {
         const data = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(friendlyError(data.error, r.status));
-        const { plan, songs: loaded } = data as StandData;
+        const { plan, songs: loaded } = soloSongId ? soloStand(data as Song) : (data as StandData);
         setPlan(plan);
         setSongs(loaded);
         // Start each song in the key chosen for this service.
@@ -374,7 +452,7 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
         setOffsets(start);
       })
       .catch((e) => setError((e as Error).message));
-  }, [endpoint]);
+  }, [endpoint, soloSongId]);
 
   const current = songs?.[index] ?? null;
   // Pages: the chart flows into columns of the screen's height; each page is one screen wide.
@@ -583,7 +661,19 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
       })}
     </nav>
   );
-  const twoCols = Boolean(prefs?.cols) && box.w >= 700;
+  // Side by side: both languages in two columns, so the page itself is one column.
+  const side = view?.mode === "both" && prefs?.layout === "side";
+  const twoCols = Boolean(prefs?.cols) && box.w >= 700 && !side;
+  type View = "en" | "es" | "both" | "side";
+  const langView: View = side ? "side" : ((prefs?.lang === "main" ? (view?.song.sourceLang ?? "en") : prefs?.lang) ?? "en");
+  const viewOptions: [View, string][] = [
+    ["en", "EN"],
+    ["es", "ES"],
+    ["both", "Both"],
+    ["side", "Side by side"],
+  ];
+  const chooseView = (v: View) =>
+    setPrefs(v === "side" ? { lang: "both", layout: "side" } : v === "both" ? { lang: "both", layout: "stacked" } : { lang: v });
 
   // Metronome: the song's BPM, adjustable per song for this visit. It stops when the song changes.
   const [tempos, setTempos] = useState<Record<string, number>>({});
@@ -608,6 +698,7 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
         steps={view.steps}
         flats={view.flats}
         chords={prefs.chords}
+        side={side}
       />
     ));
 
@@ -622,12 +713,6 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
       if (v < -5) v += 12;
       return { ...o, [current.item.id]: v };
     });
-
-  const langOptions: [LangMode | "main", string][] = [
-    ["en", "EN"],
-    ["es", "ES"],
-    ["both", "Both"],
-  ];
 
   /* ------------------------------ Render ------------------------------ */
 
@@ -649,8 +734,12 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
       {/* Top bar */}
       <header className="flex flex-wrap items-center gap-2 border-b border-border bg-surface px-3 py-2 sm:px-4">
         {!shared && (
-          <Link href="/plans" className="shrink-0 text-sm text-muted hover:text-foreground" title="Back to Plans">
-            ← <span className="hidden sm:inline">Plans</span>
+          <Link
+            href={solo ? `/songs/${soloSongId}` : "/plans"}
+            className="shrink-0 text-sm text-muted hover:text-foreground"
+            title={solo ? "Back to the song" : "Back to Plans"}
+          >
+            ← <span className="hidden sm:inline">{solo ? "Song" : "Plans"}</span>
           </Link>
         )}
         <div className="min-w-0 flex-1">
@@ -658,8 +747,8 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
             <>
               <div className="truncate text-[15px] font-semibold tracking-tight">{plan.serviceTypeName}</div>
               <div className="truncate text-xs text-muted">
-                {plan.dates}
-                {songs && ` · ${songs.length} song${songs.length === 1 ? "" : "s"}`}
+                {solo ? "Solo Music Stand" : plan.dates}
+                {songs && !solo && ` · ${songs.length} song${songs.length === 1 ? "" : "s"}`}
               </div>
             </>
           ) : (
@@ -700,12 +789,7 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
             )}
             <Stepper label="Key" value={view.key || "—"} onDown={() => setOffset(-1)} onUp={() => setOffset(1)} />
             <div className="hidden md:block">
-              <Segmented
-                label="Language"
-                value={prefs.lang === "main" ? view.song.sourceLang : prefs.lang}
-                options={langOptions as [LangMode, string][]}
-                onChange={(v) => setPrefs({ lang: v })}
-              />
+              <Segmented label="Language" value={langView} options={viewOptions} onChange={chooseView} />
             </div>
             <div className="hidden lg:block">
               <Segmented
@@ -771,7 +855,7 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
       )}
 
       {/* Song tabs */}
-      {songs && songs.length > 0 && (
+      {songs && songs.length > 0 && !solo && (
         <nav aria-label="Songs" className="flex gap-1.5 overflow-x-auto border-b border-border bg-surface px-3 py-2 sm:px-4">
           {songs.map((s, i) => {
             const k = s.song?.key ? transposeKey(s.song.key, offsets[s.item.id] ?? 0) : s.item.key;
@@ -869,6 +953,12 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
             </div>
             {!paged && partsNav}
 
+            {side && (
+              <div className="mt-4 grid grid-cols-2 gap-x-[5%] border-b border-border pb-1 text-[11px] font-bold uppercase tracking-[0.08em] text-muted">
+                <div>{LANG_NAMES[view.song.sourceLang]}</div>
+                <div>{LANG_NAMES[otherLang(view.song.sourceLang)]}</div>
+              </div>
+            )}
             {paged ? (
               <div
                 ref={pagerRef}
@@ -904,7 +994,7 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
                 )}
               </div>
             ) : (
-              <div className={`mt-5 ${prefs.cols ? "md:columns-2 md:gap-10" : ""}`} style={{ fontSize: `${prefs.size}px` }}>
+              <div className={`mt-5 ${prefs.cols && !side ? "md:columns-2 md:gap-10" : ""}`} style={{ fontSize: `${prefs.size}px` }}>
                 {view.song.sections.map((s) => (
                   <SectionBlock
                     key={s.id}
@@ -915,6 +1005,7 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
                     steps={view.steps}
                     flats={view.flats}
                     chords={prefs.chords}
+                    side={side}
                   />
                 ))}
               </div>
@@ -935,16 +1026,18 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
           >
             ‹ <span className="hidden sm:inline">{paged && page > 0 ? "Back" : "Prev"}</span>
           </button>
-          <span className="hidden text-muted sm:inline">
-            Song {index + 1} of {songs.length}
-          </span>
-          <div className="mx-auto hidden gap-1.5 md:flex" aria-hidden>
+          {!solo && (
+            <span className="hidden text-muted sm:inline">
+              Song {index + 1} of {songs.length}
+            </span>
+          )}
+          <div className={`mx-auto hidden gap-1.5 ${solo ? "" : "md:flex"}`} aria-hidden>
             {songs.map((s, i) => (
               <span key={s.item.id} className={`h-1.5 w-1.5 rounded-full ${i === index ? "bg-accent" : "bg-border"}`} />
             ))}
           </div>
           <span className="mx-auto min-w-0 truncate text-muted md:mx-0">
-            {next ? (
+            {solo ? null : next ? (
               <>
                 Next: <b className="text-foreground">{next.item.title}</b>
                 {(next.song?.key || next.item.key) &&
@@ -961,7 +1054,7 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
             onClick={() => turn(1)}
             aria-label={paged && page < pages - 1 ? "Next page" : "Next song"}
           >
-            <span className="hidden sm:inline">{paged && page < pages - 1 ? "Next page" : "Next song"}</span> ›
+            <span className="hidden sm:inline">{paged && page < pages - 1 ? "Next page" : solo ? "End" : "Next song"}</span> ›
           </button>
         </footer>
       )}
@@ -977,38 +1070,39 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
           >
             <div className="flex items-center gap-2">
               <h2 className="min-w-0 flex-1 truncate text-base font-semibold">
-                {plan ? `${plan.serviceTypeName} · ${plan.dates}` : "Music Stand"}
+                {plan ? (solo ? plan.serviceTypeName : `${plan.serviceTypeName} · ${plan.dates}`) : "Music Stand"}
               </h2>
               <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDrawer(false)} aria-label="Close">
                 ✕
               </button>
             </div>
-            <div className="text-[11px] font-bold uppercase tracking-wider text-muted">Setlist</div>
-            {songs?.map((s, i) => {
-              const k = s.song?.key ? transposeKey(s.song.key, offsets[s.item.id] ?? 0) : s.item.key;
-              return (
-                <button
-                  key={s.item.id}
-                  type="button"
-                  onClick={() => {
-                    go(i);
-                    setDrawer(false);
-                  }}
-                  className={`flex items-center gap-3 rounded-xl border p-2.5 text-left ${i === index ? "border-accent bg-accent/10" : "border-border hover:bg-surface-2"}`}
-                >
-                  <span className="w-5 text-center font-mono font-bold">{i + 1}</span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-semibold">{s.item.title}</span>
-                    <span className="block truncate text-xs text-muted">
-                      {[s.song?.artist, s.item.arrangementName, s.source === "pco" && !shared ? "Planning Center chart" : null]
-                        .filter(Boolean)
-                        .join(" · ") || " "}
+            {!solo && <div className="text-[11px] font-bold uppercase tracking-wider text-muted">Setlist</div>}
+            {!solo &&
+              songs?.map((s, i) => {
+                const k = s.song?.key ? transposeKey(s.song.key, offsets[s.item.id] ?? 0) : s.item.key;
+                return (
+                  <button
+                    key={s.item.id}
+                    type="button"
+                    onClick={() => {
+                      go(i);
+                      setDrawer(false);
+                    }}
+                    className={`flex items-center gap-3 rounded-xl border p-2.5 text-left ${i === index ? "border-accent bg-accent/10" : "border-border hover:bg-surface-2"}`}
+                  >
+                    <span className="w-5 text-center font-mono font-bold">{i + 1}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-semibold">{s.item.title}</span>
+                      <span className="block truncate text-xs text-muted">
+                        {[s.song?.artist, s.item.arrangementName, s.source === "pco" && !shared ? "Planning Center chart" : null]
+                          .filter(Boolean)
+                          .join(" · ") || " "}
+                      </span>
                     </span>
-                  </span>
-                  {k && <span className="rounded-full bg-surface-2 px-2 py-0.5 font-mono text-xs font-bold">{k}</span>}
-                </button>
-              );
-            })}
+                    {k && <span className="rounded-full bg-surface-2 px-2 py-0.5 font-mono text-xs font-bold">{k}</span>}
+                  </button>
+                );
+              })}
 
             {view && (
               <>
@@ -1060,12 +1154,7 @@ export default function MusicStand({ endpoint, shared = false }: { endpoint: str
 
             <div className="mt-2 text-[11px] font-bold uppercase tracking-wider text-muted">Display</div>
             <div className="space-y-2">
-              <Segmented
-                label="Language"
-                value={prefs.lang === "main" ? (view?.song.sourceLang ?? "en") : prefs.lang}
-                options={langOptions as [LangMode, string][]}
-                onChange={(v) => setPrefs({ lang: v })}
-              />
+              <Segmented label="Language" value={langView} options={viewOptions} onChange={chooseView} />
               <div>
                 <Segmented
                   label="Show"

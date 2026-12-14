@@ -163,6 +163,9 @@ function Editor() {
           <Link href={`/songs/${song.id}/print`} className="btn btn-sm">
             Print
           </Link>
+          <Link href={`/songs/${song.id}/stand`} className="btn btn-sm" title="Open this song on the Music Stand">
+            ♫ Stand
+          </Link>
           <button className="btn btn-sm" onClick={downloadPro}>
             Download .pro
           </button>
@@ -257,6 +260,9 @@ function Editor() {
         </span>
         <Link href={`/songs/${song.id}/print`} className="btn btn-sm">
           Print
+        </Link>
+        <Link href={`/songs/${song.id}/stand`} className="btn btn-sm" title="Open this song on the Music Stand">
+          ♫ Stand
         </Link>
         <button className="btn btn-sm" onClick={downloadPro}>
           Download .pro
