@@ -1,5 +1,6 @@
 "use client";
 
+import { Lexend } from "next/font/google";
 import Link from "next/link";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Bone } from "@/components/Skeleton";
@@ -11,6 +12,9 @@ import type { StandData, StandSong } from "@/lib/standTypes";
 import { playOrder } from "@/lib/repeats";
 import { keyDistance, transposeChord, transposeKey, usesFlats } from "@/lib/transpose";
 import { LANG_NAMES, otherLang, type Lang, type Section, type Song } from "@/lib/types";
+
+/** Lexend was designed to make reading easier, including for readers with dyslexia. */
+const lexend = Lexend({ subsets: ["latin", "latin-ext"], variable: "--font-easy", display: "swap" });
 
 /* ----------------------------- Preferences ----------------------------- */
 
@@ -30,6 +34,8 @@ interface Prefs {
   capo: number;
   /** With both languages: one under the other, or side by side like the Print sheet. */
   layout: "stacked" | "side";
+  /** Easier to read (dyslexia): Lexend font, more space between letters, words and lines, softer contrast. */
+  easy: boolean;
 }
 const PREFS_KEY = "music-stand";
 const defaultPrefs = (): Prefs => {
@@ -46,6 +52,7 @@ const defaultPrefs = (): Prefs => {
     awake: true,
     capo: 0,
     layout: "stacked",
+    easy: false,
   };
 };
 /** The solo stand (one song from the editor) keeps its own settings, starting side by side. */
@@ -110,16 +117,28 @@ function orderChips(song: Song): { section: Section; times: number }[] {
 const cleanSpaces = (t: string) => t.replace(/[\u200b\u2001]/g, " ");
 
 /**
+ * Lyrics as they're read, not as they're typed under chords: "incar - nate" → "incarnate" (a chord on
+ * either piece stays put), and runs of spaces become one.
+ */
+function tidyLine(line: string): string {
+  return line
+    .replace(/(\p{Ll})[ \t\u200b\u2001]*((?:\[[^\]\n]*\])?)[ \t\u200b\u2001]*-[ \t\u200b\u2001]+((?:\[[^\]\n]*\])?)(?=\p{Ll})/gu, "$1$2$3")
+    .replace(/(\S)[ \t\u200b\u2001]{2,}(?=\S)/g, "$1 ");
+}
+/** Page markers left over from imported chord sheets ("Page 1/3"). */
+const isPageMarker = (line: string) => /^\s*page\s+\d+\s*(\/|of)\s*\d+\s*$/i.test(line.replace(/\[[^\]]*\]/g, ""));
+
+/**
  * One line with chords above the syllables they're played on. Long lines wrap between words (each
  * chord stays on its word), so text never runs into the next column.
  */
 function StandLine({ line, steps, flats, chords }: { line: string; steps: number; flats: boolean; chords: boolean }) {
-  const segs = chordSegments(line);
+  const segs = chordSegments(tidyLine(line));
   const hasAny = chords && segs.some((s) => s.chord);
   const plain = cleanSpaces(segs.map((s) => s.text).join(""));
   if (!hasAny)
     return (
-      <div className="mb-2 break-inside-avoid whitespace-pre-wrap leading-snug [overflow-wrap:anywhere]">
+      <div className="stand-line mb-2 break-inside-avoid whitespace-pre-wrap leading-snug [overflow-wrap:anywhere]">
         {plain.trim() ? plain : "\u00a0"}
       </div>
     );
@@ -143,7 +162,7 @@ function StandLine({ line, steps, flats, chords }: { line: string; steps: number
   if (word.length) words.push(word);
 
   return (
-    <div className="mb-2 break-inside-avoid leading-none">
+    <div className="stand-line mb-2 break-inside-avoid leading-none">
       {words.map((w, i) => (
         <span key={i} className="inline-flex max-w-full align-bottom">
           {w.map((p, j) => (
@@ -190,8 +209,18 @@ function SectionBlock({
           {times > 1 && <span className="ml-1.5 font-medium normal-case tracking-normal text-muted">×{times}</span>}
         </h3>
         {section.slides.map((slide) => {
-          const left = slide[primary].trim() || slide.chords?.[primary] ? chordedText(slide, primary).split("\n") : [];
-          const right = slide[second].trim() || slide.chords?.[second] ? chordedText(slide, second).split("\n") : [];
+          const left =
+            slide[primary].trim() || slide.chords?.[primary]
+              ? chordedText(slide, primary)
+                  .split("\n")
+                  .filter((l) => !isPageMarker(l))
+              : [];
+          const right =
+            slide[second].trim() || slide.chords?.[second]
+              ? chordedText(slide, second)
+                  .split("\n")
+                  .filter((l) => !isPageMarker(l))
+              : [];
           return Array.from({ length: Math.max(left.length, right.length) }, (_, i) => (
             <div key={`${slide.id}-${i}`} className="grid break-inside-avoid grid-cols-2 gap-x-[5%]">
               <div className="min-w-0">
@@ -213,21 +242,28 @@ function SectionBlock({
         {times > 1 && <span className="ml-1.5 font-medium normal-case tracking-normal text-muted">×{times}</span>}
       </h3>
       {section.slides.map((slide) => {
-        const lines = chordedText(slide, primary).split("\n");
-        const below = mode === "both" ? slide[second].split("\n") : [];
+        const lines = chordedText(slide, primary)
+          .split("\n")
+          .filter((l) => !isPageMarker(l));
+        const below = mode === "both" ? slide[second].split("\n").filter((l) => !isPageMarker(l)) : [];
         if (!slide[primary].trim() && !slide.chords?.[primary]) {
           // Nothing in this language: show the other one rather than a blank.
           if (!slide[second].trim()) return null;
-          return slide[second].split("\n").map((l, i) => (
-            <div key={`${slide.id}-${i}`} className="mb-2 text-[0.9em] italic text-[var(--second)]">
-              {l}
-            </div>
-          ));
+          return slide[second]
+            .split("\n")
+            .filter((l) => !isPageMarker(l))
+            .map((l, i) => (
+              <div key={`${slide.id}-${i}`} className="stand-line mb-2 text-[0.9em] italic text-[var(--second)]">
+                {tidyLine(l)}
+              </div>
+            ));
         }
         return lines.map((l, i) => (
           <div key={`${slide.id}-${i}`} className="break-inside-avoid">
             <StandLine line={l} steps={steps} flats={flats} chords={chords} />
-            {below[i]?.trim() && <div className="-mt-1 mb-2.5 text-[0.88em] leading-snug text-[var(--second)]">{below[i]}</div>}
+            {below[i]?.trim() && (
+              <div className="stand-line -mt-1 mb-2.5 text-[0.88em] leading-snug text-[var(--second)]">{tidyLine(below[i])}</div>
+            )}
           </div>
         ));
       })}
@@ -561,6 +597,16 @@ export default function MusicStand({
     setBox({ w: el.clientWidth, h: el.clientHeight });
     return () => ro.disconnect();
   }, [paged, view]);
+  // A web font arriving after the first layout changes how much fits on a page: measure again.
+  const [fontsLoaded, setFontsLoaded] = useState(0);
+  useEffect(() => {
+    if (!prefs?.easy || typeof document === "undefined" || !document.fonts) return;
+    let live = true;
+    document.fonts.ready.then(() => live && setFontsLoaded((n) => n + 1));
+    return () => {
+      live = false;
+    };
+  }, [prefs?.easy]);
   useLayoutEffect(() => {
     const flow = flowRef.current;
     if (!paged || !flow || !box.w) return setPages(1);
@@ -573,7 +619,7 @@ export default function MusicStand({
     setPages(n);
     if (page > n - 1) setPage(n - 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [paged, view, box, prefs?.size, prefs?.chords, prefs?.cols]);
+  }, [paged, view, box, prefs?.size, prefs?.chords, prefs?.cols, prefs?.easy, fontsLoaded]);
 
   // Which parts of the song are on screen now, to light up their song order buttons.
   const [onScreen, setOnScreen] = useState<Set<string>>(new Set());
@@ -588,7 +634,7 @@ export default function MusicStand({
       }
     }
     setOnScreen((old) => (sameSet(old, ids) ? old : ids));
-  }, [paged, page, pages, step, view]);
+  }, [paged, page, pages, step, view, prefs?.easy, fontsLoaded]);
   useEffect(() => {
     const root = scroller.current;
     if (paged || !root || !view) return;
@@ -704,7 +750,7 @@ export default function MusicStand({
     ));
 
   const next = songs?.[index + 1];
-  const theme = prefs?.dark ? "stand stand-dark" : "stand";
+  const theme = `stand ${prefs?.dark ? "stand-dark" : ""} ${prefs?.easy ? `stand-easy ${lexend.variable}` : ""}`;
 
   const setOffset = (d: number) =>
     current &&
@@ -1178,6 +1224,7 @@ export default function MusicStand({
               </div>
             </div>
             <div>
+              <Toggle label="Easy reading (dyslexia-friendly font and spacing)" on={prefs.easy} onChange={(v) => setPrefs({ easy: v })} />
               <Toggle label="Dark stage mode" on={prefs.dark} onChange={(v) => setPrefs({ dark: v })} />
               <Toggle label="Two columns (tablet and larger)" on={prefs.cols} onChange={(v) => setPrefs({ cols: v })} />
               <Toggle label="Show song order" on={prefs.order} onChange={(v) => setPrefs({ order: v })} />

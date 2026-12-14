@@ -122,6 +122,34 @@ body {
   color: var(--foreground);
 }
 
+/* Easy reading (dyslexia): Lexend, more room between letters, words and lines, and a softer contrast. */
+.stand-easy {
+  font-family: var(--font-easy, sans-serif);
+}
+.stand-easy .stand-line {
+  letter-spacing: 0.035em;
+  word-spacing: 0.16em;
+  margin-bottom: 0.6em;
+}
+.stand-easy .stand-line,
+.stand-easy .stand-line .leading-tight,
+.stand-easy .stand-line .leading-snug {
+  line-height: 1.5;
+}
+.stand-easy .stand-line.leading-none {
+  line-height: 1;
+}
+.stand-easy .stand-line .font-mono {
+  letter-spacing: 0;
+}
+.stand-dark.stand-easy {
+  --background: #1d1c1a;
+  --surface: #262522;
+  --surface-2: #31302c;
+  --foreground: #ece6d6;
+  --border: #3a3934;
+}
+
 @media print {
   .no-print {
     display: none !important;
