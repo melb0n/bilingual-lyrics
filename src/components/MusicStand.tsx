@@ -564,7 +564,8 @@ export default function MusicStand({
   useLayoutEffect(() => {
     const flow = flowRef.current;
     if (!paged || !flow || !box.w) return setPages(1);
-    const left = flow.getBoundingClientRect().left + page * step;
+    // The chart's own box moves with the page shift, so this is a position from the chart's start.
+    const left = flow.getBoundingClientRect().left;
     let right = 0;
     for (const child of Array.from(flow.children))
       for (const r of Array.from(child.getClientRects())) right = Math.max(right, r.right - left);
@@ -614,7 +615,7 @@ export default function MusicStand({
     const flow = flowRef.current;
     if (!el) return;
     if (!paged || !flow) return el.scrollIntoView({ behavior: "smooth", block: "start" });
-    const x = el.getClientRects()[0]?.left - (flow.getBoundingClientRect().left + page * step);
+    const x = el.getClientRects()[0]?.left - flow.getBoundingClientRect().left;
     setPage(Math.max(0, Math.min(pages - 1, Math.floor((x + 1) / step))));
   };
 
