@@ -34,4 +34,4 @@ export interface SyncSignal {
 }
 
 /** A leader that hasn't been heard from in this long (closed the page, lost Wi-Fi) no longer leads. */
-export const LEADER_TIMEOUT_MS = 90_000;
+export const LEADER_TIMEOUT_MS = 150_000;

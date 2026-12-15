@@ -1006,7 +1006,7 @@ export default function MusicStand({
               sync.role === "leading"
                 ? "You're leading the band"
                 : following
-                  ? `Following ${sync.leader?.name ?? "the leader"} (${sync.conn === "direct" ? "linked directly on the Wi-Fi" : "over the internet"})`
+                  ? `Following ${sync.leader?.name ?? "the leader"} (${sync.conn === "direct" ? "linked on the Wi-Fi" : "not linked yet"})`
                   : sync.otherLeader
                     ? `Follow ${sync.otherLeader.name}: go where they go`
                     : "Band sync: lead or follow"
@@ -1021,7 +1021,7 @@ export default function MusicStand({
           >
             {sync.role !== "off" ? (
               <span
-                className={`h-2 w-2 rounded-full ${sync.role === "leading" || (sync.leader && !paused) ? "bg-emerald-400" : "bg-amber-400"}`}
+                className={`h-2 w-2 rounded-full ${sync.role === "leading" || (sync.conn === "direct" && !paused) ? "bg-emerald-400" : "bg-amber-400"}`}
                 aria-hidden
               />
             ) : (
@@ -1078,6 +1078,22 @@ export default function MusicStand({
           </span>
           <button type="button" className="btn btn-sm btn-primary" onClick={toggleClick}>
             Join the click
+          </button>
+        </div>
+      )}
+      {following && sync.leader && sync.conn === "connecting" && (
+        <div className="shrink-0 border-b border-border bg-surface-2 px-3 py-1.5 text-center text-sm text-muted">
+          Linking to {sync.leader.name}&apos;s stand on the Wi-Fi…
+        </div>
+      )}
+      {following && sync.leader && sync.conn === "unlinked" && (
+        <div className="flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-border bg-amber-400/12 px-3 py-1.5 text-center text-sm">
+          <span>
+            Can&apos;t link to {sync.leader.name}&apos;s stand. Both need to be on the same Wi-Fi, and it has to let devices reach each
+            other (guest networks often don&apos;t).
+          </span>
+          <button type="button" className="btn btn-sm" onClick={sync.retryLink}>
+            Try again
           </button>
         </div>
       )}
@@ -1422,7 +1438,7 @@ export default function MusicStand({
                             ? `Playing ${sync.leader?.name ?? "the leader"}'s click, on the same beat as the band. Stop to leave it.`
                             : `${sync.leader?.name ?? "The leader"}'s click is playing. Start to join it on the same beat.`
                           : "When the leader starts the click, linked stands can join it on the same beat."
-                        : "The leader's click is shared over a direct Wi-Fi link only. This stand is following over the internet, so its click is its own."}
+                        : "The leader's click is shared once this stand is linked on the Wi-Fi."}
                     </p>
                   )}
                   <Toggle label="Click sound (off: flash only)" on={prefs.click} onChange={(v) => setPrefs({ click: v })} />
@@ -1442,8 +1458,8 @@ export default function MusicStand({
                       </p>
                       <p className="text-xs text-muted">
                         {sync.followers > 0
-                          ? `${sync.followers} stand${sync.followers === 1 ? "" : "s"} linked directly on the Wi-Fi. Others follow over the internet.`
-                          : "Stands that follow link straight to yours on the Wi-Fi when they can, or follow over the internet."}
+                          ? `${sync.followers} stand${sync.followers === 1 ? "" : "s"} linked on the Wi-Fi.`
+                          : "Stands that follow link straight to yours on the Wi-Fi. They need to be on the same network."}
                       </p>
                       <button type="button" className="btn btn-sm w-full" onClick={sync.stop}>
                         Stop leading
@@ -1459,8 +1475,8 @@ export default function MusicStand({
                               {sync.conn === "direct"
                                 ? "Linked directly on the Wi-Fi: changes arrive instantly."
                                 : sync.conn === "connecting"
-                                  ? "Linking directly on the Wi-Fi…"
-                                  : "Following over the internet (a direct Wi-Fi link isn't available here), so changes take a second or two."}
+                                  ? "Linking on the Wi-Fi…"
+                                  : "Not linked: band sync works only between stands on the same Wi-Fi."}
                             </span>
                           </>
                         ) : (

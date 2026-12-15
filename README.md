@@ -244,14 +244,17 @@ stands go to the leader's song and part, in the leader's key and tempo. A follow
 themselves is paused until they tap **Back to** the leader. Someone else can **Take over leading**, and a
 leader who closes the page stops leading after about a minute and a half.
 
-Followers link **directly to the leader over the Wi-Fi** (WebRTC) when they can. The server only passes
+Followers link **directly to the leader over the Wi-Fi** (WebRTC), and only that way: there's no
+following over the internet, to keep Netlify usage low. The server only says who's leading and passes on
 one setup message each way; after that, changes go straight from the leader's stand to each follower,
-almost instantly, and a follower checks the server only every 15 seconds (to notice a new leader). The
-menu says which way each stand is linked. If the network keeps devices apart ("client isolation" or
-"AP isolation", common on guest Wi-Fi) or a browser can't link, that stand follows over the internet
-instead: it checks every 2 seconds, so changes take a second or two, and it tries the direct link again
-a minute later. A public address finder (Google's STUN server) helps stands find each other; no song
-data goes through it.
+almost instantly. All stands need to be on the same Wi-Fi, and it has to let devices reach each other
+(guest networks with "client isolation" or "AP isolation" don't). A stand that can't link says so, with
+**Try again** (it also retries every 3 minutes). A public address finder (Google's STUN server) helps
+stands find each other; no song data goes through it.
+
+Server checks, per stand: the leader every 4 seconds (to answer stands that want to link), a linked
+follower once a minute, everyone else every 30 seconds (to spot a leader). For a band of 8 that's about
+2,000 requests in a 90-minute service.
 
 **Shared click.** When the leader starts the metronome, each stand linked directly shows **Join the
 click**: one tap (browsers only play sound after a tap) and it clicks on the same beat as the leader,
@@ -260,5 +263,5 @@ between their clock and the leader's over the Wi-Fi every few seconds and schedu
 same moment, so the clicks line up within a few milliseconds. Bluetooth headphones and speakers add their
 own delay (often 100–300 ms), so use wired ones for the click. If one device still sounds ahead or
 behind, **Click timing on this device** (menu → Metronome, while leading or following) moves its click
-earlier or later in 10 ms steps; it's remembered on that device. Stands following over the internet keep
-their own click.
+earlier or later in 10 ms steps; it's remembered on that device. A stand that isn't linked keeps its own
+click.
