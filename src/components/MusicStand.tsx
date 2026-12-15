@@ -758,13 +758,13 @@ export default function MusicStand({
     }
     applied.current = { item, offset: lead.offset, bpm: lead.bpm };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [following, paused, lead?.v, lead?.leader?.id, songs]);
+  }, [following, paused, sync.rev, lead?.leader?.id, songs]);
   // ...and to the leader's part, once that song is laid out (and again if the screen changes size).
   useLayoutEffect(() => {
     if (!following || paused || !lead?.leader || !lead.section || current?.item.id !== lead.item) return;
     showSection(lead.section);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [following, paused, lead?.v, lead?.section, current?.item.id, pages, step]);
+  }, [following, paused, sync.rev, lead?.section, current?.item.id, pages, step]);
 
   // Tap the left or right side of the chart, or swipe, to turn pages.
   const touch = useRef<{ x: number; y: number } | null>(null);
@@ -981,7 +981,7 @@ export default function MusicStand({
               sync.role === "leading"
                 ? "You're leading the band"
                 : following
-                  ? `Following ${sync.leader?.name ?? "the leader"}`
+                  ? `Following ${sync.leader?.name ?? "the leader"} (${sync.conn === "direct" ? "linked directly on the Wi-Fi" : "over the internet"})`
                   : sync.otherLeader
                     ? `Follow ${sync.otherLeader.name}: go where they go`
                     : "Band sync: lead or follow"
@@ -1373,6 +1373,11 @@ export default function MusicStand({
                         <span className="mr-1.5 inline-block h-2 w-2 rounded-full bg-emerald-400" aria-hidden />
                         <b>You&apos;re leading.</b> Everyone following sees your song, the part you&apos;re on, your key and tempo.
                       </p>
+                      <p className="text-xs text-muted">
+                        {sync.followers > 0
+                          ? `${sync.followers} stand${sync.followers === 1 ? "" : "s"} linked directly on the Wi-Fi. Others follow over the internet.`
+                          : "Stands that follow link straight to yours on the Wi-Fi when they can, or follow over the internet."}
+                      </p>
                       <button type="button" className="btn btn-sm w-full" onClick={sync.stop}>
                         Stop leading
                       </button>
@@ -1383,6 +1388,13 @@ export default function MusicStand({
                         {sync.leader ? (
                           <>
                             Following <b>{sync.leader.name}</b>. Your stand goes where they go. Turning a page yourself pauses it.
+                            <span className="mt-1 block text-xs text-muted">
+                              {sync.conn === "direct"
+                                ? "Linked directly on the Wi-Fi: changes arrive instantly."
+                                : sync.conn === "connecting"
+                                  ? "Linking directly on the Wi-Fi…"
+                                  : "Following over the internet (a direct Wi-Fi link isn't available here), so changes take a second or two."}
+                            </span>
                           </>
                         ) : (
                           "Following. Waiting for someone to lead."

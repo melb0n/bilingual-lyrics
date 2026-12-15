@@ -11,7 +11,8 @@ export interface Backend {
   get(key: string): Promise<string | null>;
   set(key: string, value: string): Promise<void>;
   delete(key: string): Promise<void>;
-  keys(): Promise<string[]>;
+  /** All keys, or only those starting with `prefix`. */
+  keys(prefix?: string): Promise<string[]>;
 }
 
 const onNetlify = Boolean(process.env.NETLIFY || process.env.NETLIFY_BLOBS_CONTEXT);
@@ -31,7 +32,7 @@ async function netlifyBackend(name: string): Promise<Backend> {
       await store.set(key, value);
     },
     delete: (key) => store.delete(key),
-    keys: async () => (await store.list()).blobs.map((b) => b.key),
+    keys: async (prefix) => (await store.list(prefix ? { prefix } : {})).blobs.map((b) => b.key),
   };
 }
 
@@ -45,10 +46,11 @@ function localBackend(name: string): Backend {
       await fs.writeFile(file(key), value);
     },
     delete: async (key) => fs.rm(file(key), { force: true }),
-    keys: async () =>
+    keys: async (prefix) =>
       (await fs.readdir(dir).catch(() => [] as string[]))
         .filter((f) => f.endsWith(".json"))
-        .map((f) => decodeURIComponent(f.slice(0, -5))),
+        .map((f) => decodeURIComponent(f.slice(0, -5)))
+        .filter((k) => !prefix || k.startsWith(prefix)),
   };
 }
 

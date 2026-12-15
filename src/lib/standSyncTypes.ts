@@ -15,7 +15,15 @@ export interface SyncState {
 export type SyncAction =
   | { action: "lead"; id: string; name: string; force?: boolean }
   | { action: "update"; id: string; item?: string; section?: string; offset?: number; bpm?: number }
-  | { action: "stop"; id: string };
+  | { action: "stop"; id: string }
+  /** Connection setup for a direct Wi-Fi link between two stands, passed along to `to`. */
+  | { action: "signal"; id: string; to: string; data: string };
+
+/** A connection setup message waiting for a stand. */
+export interface SyncSignal {
+  from: string;
+  data: string;
+}
 
 /** A leader that hasn't been heard from in this long (closed the page, lost Wi-Fi) no longer leads. */
 export const LEADER_TIMEOUT_MS = 90_000;

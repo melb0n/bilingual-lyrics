@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { SyncState } from "@/lib/standSyncTypes";
+import { answerLink, directSupported, finishLink, startLink, type Link } from "@/components/directLink";
+import type { SyncSignal, SyncState } from "@/lib/standSyncTypes";
 
 export type SyncRole = "off" | "leading" | "following";
 type Place = { item?: string; section?: string; offset?: number; bpm?: number };
@@ -39,31 +40,52 @@ const save = (k: string, v: string | null) => {
   }
 };
 
-/** How often to check where the leader is: often while following, now and then otherwise to spot a leader. */
+/**
+ * How often to check the server: often while following over the internet, rarely once linked directly
+ * (just to notice a new leader), every few seconds while leading (to answer stands that want to link).
+ */
 const FOLLOW_MS = 2000;
+const FOLLOW_DIRECT_MS = 15000;
+const LEAD_MS = 3000;
 const IDLE_MS = 20000;
 const HEARTBEAT_MS = 30000;
+/** Give up on a direct link that hasn't opened by then, and use the internet. */
+const LINK_TIMEOUT_MS = 12000;
+/** After a failed direct link, try again this much later (the band might move to another network). */
+const RETRY_MS = 60000;
+
+/** How a follower is getting the leader's moves. */
+export type SyncLink = "none" | "connecting" | "direct" | "internet";
 
 /**
  * Band sync: one stand leads, the others follow its song, part, key and tempo.
+ * Followers link straight to the leader over the Wi-Fi when they can, and fall back to the internet.
  * `channel` is "serviceTypeId/planId"; `link` is the public stand link's code, when opened from one.
  */
 export function useStandSync(channel: string | null, link?: string) {
-  const [state, setState] = useState<SyncState | null>(null);
+  const [server, setServer] = useState<SyncState | null>(null);
+  const [fromLeader, setFromLeader] = useState<SyncState | null>(null);
   const [role, setRoleState] = useState<SyncRole>("off");
   const [name, setNameState] = useState("");
   const [error, setError] = useState("");
+  const [conn, setConn] = useState<SyncLink>("none");
+  const [followers, setFollowers] = useState(0);
   const id = useRef("");
-  // Answers can arrive out of order: keep only the newest version seen.
-  const newest = useRef(-1);
+  // Answers can arrive out of order: keep only the newest version seen. Unchanged answers keep the
+  // same object, so nothing on the stand moves for them.
+  const newest = useRef<SyncState | null>(null);
   const take = useCallback((s: SyncState) => {
-    if (s.v < newest.current) return false;
-    newest.current = s.v;
-    setState(s);
+    const old = newest.current;
+    if (old && s.v < old.v) return false;
+    if (old && s.v === old.v && s.leader?.id === old.leader?.id) return true;
+    newest.current = s;
+    setServer(s);
     return true;
   }, []);
   const roleRef = useRef(role);
   roleRef.current = role;
+  const connRef = useRef(conn);
+  connRef.current = conn;
 
   const storeKey = channel ? `${ROLE_KEY}:${channel}` : "";
   const setRole = useCallback(
@@ -121,28 +143,185 @@ export function useStandSync(channel: string | null, link?: string) {
     [url, headers, take],
   );
 
-  // Check where the leader is.
+  /* ------------------------- Leader: direct links ------------------------- */
+
+  const peers = useRef(new Map<string, Link>());
+  const place = useRef<Place>({});
+  const leaderName = useRef("Leader");
+  const seq = useRef(0);
+  const message = () =>
+    JSON.stringify({ type: "state", seq: ++seq.current, leader: { id: id.current, name: leaderName.current }, ...place.current });
+  const broadcast = useCallback(() => {
+    const msg = message();
+    for (const p of peers.current.values()) if (p.channel?.readyState === "open") p.channel.send(msg);
+  }, []);
+  const countPeers = () => setFollowers([...peers.current.values()].filter((p) => p.channel?.readyState === "open").length);
+  const dropPeers = useCallback(() => {
+    for (const p of [...peers.current.values()]) p.close();
+    peers.current.clear();
+    setFollowers(0);
+  }, []);
+  const onOffer = useCallback(
+    async (sig: SyncSignal) => {
+      try {
+        peers.current.get(sig.from)?.close();
+        const { link, answer } = await answerLink(
+          sig.data,
+          (l) => {
+            countPeers();
+            // Bring the new stand up to date at once.
+            if (l.channel?.readyState === "open") l.channel.send(message());
+          },
+          () => {
+            if (peers.current.get(sig.from) === link) peers.current.delete(sig.from);
+            countPeers();
+          },
+        );
+        peers.current.set(sig.from, link);
+        await post({ action: "signal", to: sig.from, data: answer });
+      } catch {
+        /* that stand stays on the internet */
+      }
+    },
+    [post],
+  );
+  useEffect(() => {
+    if (role !== "leading") dropPeers();
+  }, [role, dropPeers]);
+
+  /* ------------------------ Follower: direct link ------------------------ */
+
+  const mine = useRef<{ link: Link; leader: string; opened: boolean } | null>(null);
+  const failedAt = useRef<Record<string, number>>({});
+  const lastSeq = useRef(-1);
+  const linking = useRef(false);
+  const leaderRef = useRef<string | null>(null);
+  const dropMine = useCallback(() => {
+    const m = mine.current;
+    mine.current = null;
+    m?.link.close();
+    setFromLeader(null);
+    setConn((c) => (c === "none" ? c : "internet"));
+  }, []);
+  const linkTo = useCallback(
+    async (leader: string) => {
+      if (!directSupported() || mine.current || linking.current) return;
+      linking.current = true;
+      lastSeq.current = -1;
+      setConn("connecting");
+      try {
+        const { link, offer } = await startLink(
+          (data) => {
+            const m = JSON.parse(data) as SyncState & { type: string; seq: number };
+            if (m.type !== "state" || m.seq <= lastSeq.current || mine.current?.link !== link) return;
+            lastSeq.current = m.seq;
+            setFromLeader({ v: m.seq, leader: m.leader, item: m.item, section: m.section, offset: m.offset, bpm: m.bpm });
+          },
+          () => {
+            if (mine.current?.link !== link) return;
+            mine.current.opened = true;
+            setConn("direct");
+          },
+          () => {
+            if (mine.current?.link !== link) return;
+            if (!mine.current.opened) failedAt.current[leader] = Date.now();
+            mine.current = null;
+            setFromLeader(null);
+            setConn(roleRef.current === "following" ? "internet" : "none");
+          },
+        );
+        linking.current = false;
+        // Stopped following (or the leader changed) while this was being set up.
+        if (roleRef.current !== "following" || leaderRef.current !== leader) {
+          link.close();
+          return;
+        }
+        mine.current = { link, leader, opened: false };
+        await post({ action: "signal", to: leader, data: offer });
+        setTimeout(() => {
+          if (mine.current?.link === link && !mine.current.opened) link.close();
+        }, LINK_TIMEOUT_MS);
+      } catch {
+        linking.current = false;
+        failedAt.current[leader] = Date.now();
+        mine.current = null;
+        setConn("internet");
+      }
+    },
+    [post],
+  );
+  const onAnswer = useCallback(async (sig: SyncSignal) => {
+    const m = mine.current;
+    if (!m || m.leader !== sig.from || m.opened) return;
+    try {
+      await finishLink(m.link, sig.data);
+    } catch {
+      m.link.close();
+    }
+  }, []);
+
+  // Follow the right leader: link to them, or let go when they change or leave.
+  const leaderId = server?.leader?.id ?? null;
+  const [retry, setRetry] = useState(0);
+  leaderRef.current = leaderId;
+  useEffect(() => {
+    if (role !== "following") {
+      dropMine();
+      setConn("none");
+      return;
+    }
+    if (mine.current && mine.current.leader !== leaderId) dropMine();
+    if (!leaderId || leaderId === id.current) return setConn((c) => (mine.current ? c : "internet"));
+    if (mine.current || linking.current) return;
+    // Link now (also again right after a working link dropped), or retry a failed one in a while.
+    const wait = RETRY_MS - (Date.now() - (failedAt.current[leaderId] ?? 0));
+    if (wait <= 0) {
+      linkTo(leaderId);
+      return;
+    }
+    setConn("internet");
+    const t = window.setTimeout(() => setRetry((n) => n + 1), wait);
+    return () => window.clearTimeout(t);
+  }, [role, leaderId, linkTo, dropMine, conn, retry]);
+
+  /* ----------------------------- Server checks ---------------------------- */
+
   useEffect(() => {
     if (!url) return;
     let live = true;
     let timer = 0;
+    const every = () =>
+      roleRef.current === "leading"
+        ? LEAD_MS
+        : roleRef.current === "following"
+          ? connRef.current === "direct"
+            ? FOLLOW_DIRECT_MS
+            : FOLLOW_MS
+          : IDLE_MS;
     const poll = async () => {
       if (document.visibilityState === "visible") {
         try {
-          const r = await fetch(url, { headers: headers(), cache: "no-store" });
+          const inbox = roleRef.current !== "off" && id.current ? `?inbox=${id.current}` : "";
+          const r = await fetch(url + inbox, { headers: headers(), cache: "no-store" });
           if (r.ok && live) {
-            const s = (await r.json()) as SyncState;
+            const s = (await r.json()) as SyncState & { signals?: SyncSignal[] };
+            const { signals, ...state } = s;
             // Someone else took over, or the leader left.
-            if (take(s) && roleRef.current === "leading" && s.leader?.id !== id.current) {
+            if (take(state) && roleRef.current === "leading" && state.leader?.id !== id.current) {
               setRole("off");
-              setError(s.leader ? `${s.leader.name} is leading now.` : "");
+              setError(state.leader ? `${state.leader.name} is leading now.` : "");
+            }
+            for (const sig of signals ?? []) {
+              const type = (JSON.parse(sig.data) as { type?: string }).type;
+              if (type === "offer" && roleRef.current === "leading") onOffer(sig);
+              if (type === "answer" && roleRef.current === "following") onAnswer(sig);
             }
           }
         } catch {
           /* try again next time */
         }
       }
-      if (live) timer = window.setTimeout(poll, roleRef.current === "following" ? FOLLOW_MS : IDLE_MS);
+      if (live) timer = window.setTimeout(poll, every());
     };
     poll();
     const onVisible = () => {
@@ -156,11 +335,29 @@ export function useStandSync(channel: string | null, link?: string) {
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [url, headers, role, setRole, take]);
+    // A new link state changes how often to check; the loop picks that up on its next round.
+  }, [url, headers, role, setRole, take, onOffer, onAnswer]);
+  // While a stand is linking, check for the leader's answer straight away rather than in 2 seconds.
+  useEffect(() => {
+    if (conn !== "connecting" || !url) return;
+    const t = window.setInterval(async () => {
+      try {
+        const r = await fetch(`${url}?inbox=${id.current}`, { headers: headers(), cache: "no-store" });
+        const s = (await r.json()) as { signals?: SyncSignal[] };
+        for (const sig of s.signals ?? []) if ((JSON.parse(sig.data) as { type?: string }).type === "answer") onAnswer(sig);
+      } catch {
+        /* the regular check will pick it up */
+      }
+    }, 700);
+    return () => window.clearInterval(t);
+  }, [conn, url, headers, onAnswer]);
+
+  /* ------------------------------- Actions ------------------------------- */
 
   const lead = useCallback(
     async (force = false) => {
-      const s = await post({ action: "lead", name: name.trim() || "Leader", force });
+      leaderName.current = name.trim() || "Leader";
+      const s = await post({ action: "lead", name: leaderName.current, force });
       if (s?.leader?.id === id.current) setRole("leading");
       return Boolean(s);
     },
@@ -176,8 +373,8 @@ export function useStandSync(channel: string | null, link?: string) {
     setRole("following");
   }, [setRole]);
 
-  // As the leader: share each change right away, and check in now and then so followers know we're here.
-  const place = useRef<Place>({});
+  // As the leader: share each change right away (directly, and on the server for stands that couldn't
+  // link), and check in now and then so followers know we're here.
   const sent = useRef("");
   const publish = useCallback(
     (p: Place) => {
@@ -186,26 +383,35 @@ export function useStandSync(channel: string | null, link?: string) {
       const json = JSON.stringify(p);
       if (json === sent.current) return;
       sent.current = json;
+      broadcast();
       post({ action: "update", ...p });
     },
-    [post],
+    [post, broadcast],
   );
   useEffect(() => {
     if (role !== "leading") {
       sent.current = "";
       return;
     }
+    if (server?.leader?.id === id.current) leaderName.current = server.leader.name;
     sent.current = JSON.stringify(place.current);
     post({ action: "update", ...place.current });
     const t = window.setInterval(() => post({ action: "update", ...place.current }), HEARTBEAT_MS);
     return () => window.clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [role, post]);
 
-  const leader = state?.leader ?? null;
+  // What the stand follows: the leader's own messages when linked directly, else the server's copy.
+  const state = role === "following" && conn === "direct" && fromLeader ? fromLeader : server;
+  const [rev, setRev] = useState(0);
+  useEffect(() => setRev((r) => r + 1), [state]);
+  const leader = server?.leader ?? null;
   return {
     enabled: Boolean(channel),
     role,
     state,
+    /** Goes up each time there's something new to follow. */
+    rev,
     leader,
     /** Someone else is leading. */
     otherLeader: leader && leader.id !== id.current ? leader : null,
@@ -216,5 +422,9 @@ export function useStandSync(channel: string | null, link?: string) {
     follow,
     stop,
     publish,
+    /** Following: how the leader's moves arrive. */
+    conn,
+    /** Leading: stands linked directly over the Wi-Fi. */
+    followers,
   };
 }

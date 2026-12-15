@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { currentUser } from "@/lib/authz";
 import { resolveShareLink } from "@/lib/shareLinks";
-import { applySync, getSync } from "@/lib/standSync";
+import { applySync, getSync, takeSignals } from "@/lib/standSync";
 import type { SyncAction } from "@/lib/standSyncTypes";
 
 export const runtime = "nodejs";
@@ -30,7 +30,13 @@ async function params(req: Request, ctx: Ctx) {
 export async function GET(req: Request, ctx: Ctx) {
   const p = await params(req, ctx);
   if ("error" in p) return p.error;
-  return NextResponse.json(await getSync(p.serviceTypeId, p.planId), { headers: noStore });
+  // ?inbox=<device id>: also hand over connection setup messages for that stand.
+  const inbox = new URL(req.url).searchParams.get("inbox");
+  const [state, signals] = await Promise.all([
+    getSync(p.serviceTypeId, p.planId),
+    inbox ? takeSignals(p.serviceTypeId, p.planId, inbox) : Promise.resolve(undefined),
+  ]);
+  return NextResponse.json(signals?.length ? { ...state, signals } : state, { headers: noStore });
 }
 
 /** Lead, stop leading, or (as the leader) share where you are. */
@@ -38,7 +44,8 @@ export async function POST(req: Request, ctx: Ctx) {
   const p = await params(req, ctx);
   if ("error" in p) return p.error;
   const body = (await req.json().catch(() => null)) as SyncAction | null;
-  if (!body || !["lead", "update", "stop"].includes(body.action)) return NextResponse.json({ error: "Bad request" }, { status: 400 });
+  if (!body || !["lead", "update", "stop", "signal"].includes(body.action))
+    return NextResponse.json({ error: "Bad request" }, { status: 400 });
   const out = await applySync(p.serviceTypeId, p.planId, body);
   return NextResponse.json(out, { status: "error" in out ? 409 : 200, headers: noStore });
 }

@@ -242,6 +242,14 @@ On a service's Music Stand (signed in, or from the public link), one musician op
 **Lead the band**. Everyone else taps **Follow** (the button at the top shows who's leading). Followers'
 stands go to the leader's song and part, in the leader's key and tempo. A follower who turns a page
 themselves is paused until they tap **Back to** the leader. Someone else can **Take over leading**, and a
-leader who closes the page stops leading after about a minute and a half. Stands check in every 2 seconds
-while following, so a change reaches everyone within a couple of seconds. The metronome itself isn't
+leader who closes the page stops leading after about a minute and a half. The metronome itself isn't
 shared: each stand starts its own click.
+
+Followers link **directly to the leader over the Wi-Fi** (WebRTC) when they can. The server only passes
+one setup message each way; after that, changes go straight from the leader's stand to each follower,
+almost instantly, and a follower checks the server only every 15 seconds (to notice a new leader). The
+menu says which way each stand is linked. If the network keeps devices apart ("client isolation" or
+"AP isolation", common on guest Wi-Fi) or a browser can't link, that stand follows over the internet
+instead: it checks every 2 seconds, so changes take a second or two, and it tries the direct link again
+a minute later. A public address finder (Google's STUN server) helps stands find each other; no song
+data goes through it.
