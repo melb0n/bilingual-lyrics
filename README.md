@@ -252,9 +252,9 @@ almost instantly. All stands need to be on the same Wi-Fi, and it has to let dev
 **Try again** (it also retries every 3 minutes). A public address finder (Google's STUN server) helps
 stands find each other; no song data goes through it.
 
-Server checks, per stand: the leader every 4 seconds (to answer stands that want to link), a linked
-follower once a minute, everyone else every 30 seconds (to spot a leader). For a band of 8 that's about
-2,000 requests in a 90-minute service.
+Server checks, per stand: the leader every 10 seconds (to answer stands that want to link, so a stand
+can take up to about 10 seconds to link), a linked follower once a minute, everyone else every 30
+seconds (to spot a leader). For a band of 8 that's about 1,100 requests in a 90-minute service.
 
 **Shared click.** When the leader starts the metronome, each stand linked directly shows **Join the
 click**: one tap (browsers only play sound after a tap) and it clicks on the same beat as the leader,

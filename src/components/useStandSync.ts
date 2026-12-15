@@ -44,16 +44,16 @@ const save = (k: string, v: string | null) => {
 /**
  * How often to check the server, kept low so Netlify usage stays small: songs and moves only ever travel
  * over direct Wi-Fi links. The server just says who's leading and passes on one setup message each way.
- * The leader checks every few seconds (to answer stands that want to link); a linked follower rarely
+ * The leader checks every 10 seconds (to answer stands that want to link); a linked follower rarely
  * (its link closes on its own when the leader leaves); everyone else now and then, to spot a leader.
  */
 const FOLLOW_MS = 30000;
 const FOLLOW_DIRECT_MS = 60000;
-const LEAD_MS = 4000;
+const LEAD_MS = 10000;
 const IDLE_MS = 30000;
 const HEARTBEAT_MS = 60000;
-/** Give up on a direct link that hasn't opened by then. */
-const LINK_TIMEOUT_MS = 12000;
+/** Give up on a direct link that hasn't opened by then (the leader answers within about 10 s). */
+const LINK_TIMEOUT_MS = 20000;
 /** After a failed direct link, try again this much later (the band might move to another network). */
 const RETRY_MS = 180000;
 
