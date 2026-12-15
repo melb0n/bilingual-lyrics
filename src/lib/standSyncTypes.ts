@@ -10,6 +10,14 @@ export interface SyncState {
   /** The leader's key change for that song, in semitones from the chart's key. */
   offset?: number;
   bpm?: number;
+  /** The leader's click, shared only over direct Wi-Fi links (times on the leader's clock). */
+  metro?: SharedClick | null;
+}
+
+/** A running click: beat n at `startAt + n × 60000 / bpm` ms on the leader's clock. */
+export interface SharedClick {
+  startAt: number;
+  bpm: number;
 }
 
 export type SyncAction =

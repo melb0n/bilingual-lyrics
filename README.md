@@ -242,8 +242,7 @@ On a service's Music Stand (signed in, or from the public link), one musician op
 **Lead the band**. Everyone else taps **Follow** (the button at the top shows who's leading). Followers'
 stands go to the leader's song and part, in the leader's key and tempo. A follower who turns a page
 themselves is paused until they tap **Back to** the leader. Someone else can **Take over leading**, and a
-leader who closes the page stops leading after about a minute and a half. The metronome itself isn't
-shared: each stand starts its own click.
+leader who closes the page stops leading after about a minute and a half.
 
 Followers link **directly to the leader over the Wi-Fi** (WebRTC) when they can. The server only passes
 one setup message each way; after that, changes go straight from the leader's stand to each follower,
@@ -253,3 +252,11 @@ menu says which way each stand is linked. If the network keeps devices apart ("c
 instead: it checks every 2 seconds, so changes take a second or two, and it tries the direct link again
 a minute later. A public address finder (Google's STUN server) helps stands find each other; no song
 data goes through it.
+
+**Shared click.** When the leader starts the metronome, each stand linked directly shows **Join the
+click**: one tap (browsers only play sound after a tap) and it clicks on the same beat as the leader,
+and from then on starts, stops and changes tempo with the leader's. Linked stands measure the difference
+between their clock and the leader's over the Wi-Fi every few seconds and schedule each beat for the
+same moment, so the clicks line up within a few milliseconds. Bluetooth headphones and speakers add their
+own delay (often 100–300 ms), so use wired ones for the click. Stands following over the internet keep
+their own click.

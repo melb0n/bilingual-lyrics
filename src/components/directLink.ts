@@ -81,13 +81,19 @@ export async function finishLink(link: Link, answer: string) {
 }
 
 /** Leader: answer a follower's offer. Returns the link and the answer to send back. */
-export async function answerLink(offer: string, onOpen: (link: Link) => void, onGone: () => void): Promise<{ link: Link; answer: string }> {
+export async function answerLink(
+  offer: string,
+  onOpen: (link: Link) => void,
+  onMessage: (link: Link, data: string) => void,
+  onGone: () => void,
+): Promise<{ link: Link; answer: string }> {
   const pc = new RTCPeerConnection(ICE);
   const link = wrap(pc, onGone);
   pc.ondatachannel = (e) => {
     link.channel = e.channel;
     e.channel.onopen = () => onOpen(link);
     e.channel.onclose = () => link.close();
+    e.channel.onmessage = (m) => onMessage(link, String(m.data));
     if (e.channel.readyState === "open") onOpen(link);
   };
   const { sdp } = JSON.parse(offer) as { sdp: string };

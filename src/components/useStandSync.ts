@@ -2,10 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { answerLink, directSupported, finishLink, startLink, type Link } from "@/components/directLink";
-import type { SyncSignal, SyncState } from "@/lib/standSyncTypes";
+import { clockNow } from "@/components/useMetronome";
+import type { SharedClick, SyncSignal, SyncState } from "@/lib/standSyncTypes";
 
 export type SyncRole = "off" | "leading" | "following";
-type Place = { item?: string; section?: string; offset?: number; bpm?: number };
+type Place = { item?: string; section?: string; offset?: number; bpm?: number; metro?: SharedClick | null };
 
 const ID_KEY = "stand-device-id";
 const NAME_KEY = "stand-sync-name";
@@ -172,6 +173,12 @@ export function useStandSync(channel: string | null, link?: string) {
             // Bring the new stand up to date at once.
             if (l.channel?.readyState === "open") l.channel.send(message());
           },
+          // Clock check from a follower: answer with this stand's time, at once.
+          (l, data) => {
+            const m = JSON.parse(data) as { type?: string; t0?: number };
+            if (m.type === "ping" && l.channel?.readyState === "open")
+              l.channel.send(JSON.stringify({ type: "pong", t0: m.t0, t1: clockNow() }));
+          },
           () => {
             if (peers.current.get(sig.from) === link) peers.current.delete(sig.from);
             countPeers();
@@ -194,12 +201,22 @@ export function useStandSync(channel: string | null, link?: string) {
   const mine = useRef<{ link: Link; leader: string; opened: boolean } | null>(null);
   const failedAt = useRef<Record<string, number>>({});
   const lastSeq = useRef(-1);
+  // How far the leader's clock is ahead of this one (ms), from the quickest of recent round trips.
+  const [clockOffset, setClockOffset] = useState<number | null>(null);
+  const samples = useRef<{ rtt: number; offset: number }[]>([]);
+  const pinger = useRef(0);
+  const stopPinging = () => {
+    window.clearTimeout(pinger.current);
+    samples.current = [];
+    setClockOffset(null);
+  };
   const linking = useRef(false);
   const leaderRef = useRef<string | null>(null);
   const dropMine = useCallback(() => {
     const m = mine.current;
     mine.current = null;
     m?.link.close();
+    stopPinging();
     setFromLeader(null);
     setConn((c) => (c === "none" ? c : "internet"));
   }, []);
@@ -212,18 +229,47 @@ export function useStandSync(channel: string | null, link?: string) {
       try {
         const { link, offer } = await startLink(
           (data) => {
-            const m = JSON.parse(data) as SyncState & { type: string; seq: number };
-            if (m.type !== "state" || m.seq <= lastSeq.current || mine.current?.link !== link) return;
+            if (mine.current?.link !== link) return;
+            const m = JSON.parse(data) as SyncState & { type: string; seq: number; t0: number; t1: number };
+            if (m.type === "pong") {
+              // Round trip there and back; the leader read its clock about halfway.
+              const now = clockNow();
+              const rtt = now - m.t0;
+              if (rtt < 0 || rtt > 2000) return;
+              samples.current = [...samples.current, { rtt, offset: m.t1 - (m.t0 + now) / 2 }].slice(-12);
+              const best = samples.current.reduce((a, b) => (b.rtt < a.rtt ? b : a));
+              setClockOffset((o) => (o !== null && Math.abs(o - best.offset) < 1 ? o : best.offset));
+              return;
+            }
+            if (m.type !== "state" || m.seq <= lastSeq.current) return;
             lastSeq.current = m.seq;
-            setFromLeader({ v: m.seq, leader: m.leader, item: m.item, section: m.section, offset: m.offset, bpm: m.bpm });
+            setFromLeader({
+              v: m.seq,
+              leader: m.leader,
+              item: m.item,
+              section: m.section,
+              offset: m.offset,
+              bpm: m.bpm,
+              metro: m.metro ?? null,
+            });
           },
           () => {
             if (mine.current?.link !== link) return;
             mine.current.opened = true;
             setConn("direct");
+            // Check the clocks: a quick burst to start, then now and then (clocks drift a little).
+            let sent = 0;
+            const ping = () => {
+              if (mine.current?.link !== link || link.channel?.readyState !== "open") return;
+              link.channel.send(JSON.stringify({ type: "ping", t0: clockNow() }));
+              sent++;
+              pinger.current = window.setTimeout(ping, sent < 10 ? 150 : 5000);
+            };
+            ping();
           },
           () => {
             if (mine.current?.link !== link) return;
+            stopPinging();
             if (!mine.current.opened) failedAt.current[leader] = Date.now();
             mine.current = null;
             setFromLeader(null);
@@ -426,5 +472,7 @@ export function useStandSync(channel: string | null, link?: string) {
     conn,
     /** Leading: stands linked directly over the Wi-Fi. */
     followers,
+    /** Following directly: how far the leader's clock is ahead of this stand's (ms), once measured. */
+    clockOffset: conn === "direct" ? clockOffset : null,
   };
 }

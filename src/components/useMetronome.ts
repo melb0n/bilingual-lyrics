@@ -12,56 +12,89 @@ export function beatsPerBar(timeSignature?: string): number {
   return Math.min(Math.max(top, 1), 12);
 }
 
+/** Milliseconds on this device's steady clock (doesn't jump when the device's time is adjusted). */
+export const clockNow = () => performance.timeOrigin + performance.now();
+
+/**
+ * When the click runs: beat n sounds at `startAt + n × (60000 / bpm)` (this device's clock, in ms).
+ * Stands that share an anchor (adjusted for the difference between their clocks) click together.
+ */
+export interface Anchor {
+  startAt: number;
+  bpm: number;
+}
+
+const clampBpm = (bpm: number) => Math.min(Math.max(bpm, 30), 300);
+export const beatMs = (bpm: number) => 60000 / clampBpm(bpm);
+/** An anchor at the next beat of `a` (from `from` on), for changing tempo without a stumble. */
+export function reanchor(a: Anchor, bpm: number, from = clockNow() + 60): Anchor {
+  const step = beatMs(a.bpm);
+  const n = Math.max(0, Math.ceil((from - a.startAt) / step));
+  return { startAt: a.startAt + n * step, bpm };
+}
+
 /**
  * A metronome on the Web Audio clock, so it keeps steady time even while the page is busy.
- * Notes are scheduled a little ahead; `beat` follows what's heard, for the visual pulse.
- * With sound off it still keeps time, for a silent visual beat.
+ * It plays while it has an anchor. Notes are scheduled a little ahead; `beat` follows what's heard,
+ * for the visual pulse. With sound off it still keeps time, for a silent visual beat.
+ * Browsers only allow sound after a tap: call `unlock()` from one before the first anchor.
  */
-export function useMetronome(bpm: number, beats: number, sound: boolean) {
-  const [running, setRunning] = useState(false);
+export function useMetronome(anchor: Anchor | null, beats: number, sound: boolean) {
   const [beat, setBeat] = useState(-1);
   const [count, setCount] = useState(0);
+  const [unlocked, setUnlocked] = useState(false);
   const ctx = useRef<AudioContext | null>(null);
-  const settings = useRef({ bpm, beats, sound });
-  settings.current = { bpm, beats, sound };
+  const settings = useRef({ beats, sound });
+  settings.current = { beats, sound };
 
-  const stop = useCallback(() => setRunning(false), []);
-  const toggle = useCallback(() => {
+  const unlock = useCallback(() => {
     if (!ctx.current) {
       const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       ctx.current = new AC();
     }
-    // Browsers only allow sound to start from a tap, so resume here.
     ctx.current.resume().catch(() => {});
-    setRunning((r) => !r);
+    setUnlocked(true);
   }, []);
 
+  const startAt = anchor?.startAt;
+  const bpm = anchor?.bpm;
   useEffect(() => {
     const ac = ctx.current;
-    if (!running || !ac) {
+    if (startAt === undefined || bpm === undefined || !ac || !unlocked) {
       setBeat(-1);
       return;
     }
-    let next = ac.currentTime + 0.06;
-    let count = 0;
+    const step = beatMs(bpm);
+    /** The audio clock time at which a sound comes out of the speaker at clock time `at`. */
+    const audioTime = (at: number) => {
+      const ts = ac.getOutputTimestamp?.();
+      // The output timestamp includes the device's own output delay, so stands line up what's heard.
+      if (ts && ts.contextTime && ts.performanceTime) return ts.contextTime + (at - performance.timeOrigin - ts.performanceTime) / 1000;
+      return ac.currentTime + (at - clockNow()) / 1000;
+    };
+    // Join mid-bar on the right beat when the anchor is already running.
+    let n = Math.max(0, Math.ceil((clockNow() + 30 - startAt) / step));
     const queue: { at: number; beat: number }[] = [];
     const schedule = () => {
-      const { bpm, beats, sound } = settings.current;
-      while (next < ac.currentTime + 0.12) {
-        const b = count % beats;
-        if (sound) {
-          const osc = ac.createOscillator();
-          const gain = ac.createGain();
-          osc.frequency.value = b === 0 ? 1600 : 1000;
-          gain.gain.setValueAtTime(b === 0 ? 0.9 : 0.55, next);
-          gain.gain.exponentialRampToValueAtTime(0.001, next + 0.04);
-          osc.connect(gain).connect(ac.destination);
-          osc.start(next);
-          osc.stop(next + 0.05);
+      const { beats, sound } = settings.current;
+      for (;;) {
+        const t = audioTime(startAt + n * step);
+        if (t > ac.currentTime + 0.15) break;
+        if (t >= ac.currentTime) {
+          const b = n % beats;
+          if (sound) {
+            const osc = ac.createOscillator();
+            const gain = ac.createGain();
+            osc.frequency.value = b === 0 ? 1600 : 1000;
+            gain.gain.setValueAtTime(b === 0 ? 0.9 : 0.55, t);
+            gain.gain.exponentialRampToValueAtTime(0.001, t + 0.04);
+            osc.connect(gain).connect(ac.destination);
+            osc.start(t);
+            osc.stop(t + 0.05);
+          }
+          queue.push({ at: t, beat: b });
         }
-        queue.push({ at: next, beat: b });
-        next += 60 / Math.min(Math.max(bpm, 30), 300);
-        count++;
+        n++;
       }
     };
     schedule();
@@ -79,7 +112,7 @@ export function useMetronome(bpm: number, beats: number, sound: boolean) {
       window.clearInterval(timer);
       cancelAnimationFrame(raf);
     };
-  }, [running]);
+  }, [startAt, bpm, unlocked]);
 
   useEffect(
     () => () => {
@@ -89,7 +122,7 @@ export function useMetronome(bpm: number, beats: number, sound: boolean) {
     [],
   );
 
-  return { running, beat, count, toggle, stop };
+  return { running: Boolean(anchor) && unlocked, beat, count, unlock, unlocked };
 }
 
 /** Tap tempo: the average of the last few taps, or null until there are two. */

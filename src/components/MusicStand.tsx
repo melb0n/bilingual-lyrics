@@ -4,7 +4,7 @@ import { Lexend } from "next/font/google";
 import Link from "next/link";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Bone } from "@/components/Skeleton";
-import { beatsPerBar, useMetronome, useTapTempo } from "@/components/useMetronome";
+import { beatsPerBar, clockNow, reanchor, useMetronome, useTapTempo, type Anchor } from "@/components/useMetronome";
 import { useStandSync } from "@/components/useStandSync";
 import { chordSegments, chordedText } from "@/lib/chordpro";
 import { friendlyError } from "@/lib/errors";
@@ -487,6 +487,8 @@ export default function MusicStand({
   const [offsets, setOffsets] = useState<Record<string, number>>({});
   /** Tempo changes per song (plan item) for this visit. */
   const [tempos, setTempos] = useState<Record<string, number>>({});
+  /** This stand's own click, when it's running. */
+  const [anchor, setAnchor] = useState<Anchor | null>(null);
   const [drawer, setDrawer] = useState(false);
   const full = useFullscreen();
   const toggleFull = full.toggle;
@@ -722,8 +724,10 @@ export default function MusicStand({
   const syncBpm = (current && tempos[current.item.id]) || Math.round(parseFloat(view?.song.bpm ?? "")) || undefined;
   useEffect(() => {
     if (!current) return;
-    publish({ item: current.item.id, section: leaderSection, offset: offsets[current.item.id] ?? 0, bpm: syncBpm });
-  }, [publish, current, leaderSection, offsets, syncBpm, sync.role]);
+    // The leader's click is shared too: followers linked on the Wi-Fi click on the same beat.
+    const metro = anchor ? { startAt: anchor.startAt, bpm: anchor.bpm } : null;
+    publish({ item: current.item.id, section: leaderSection, offset: offsets[current.item.id] ?? 0, bpm: syncBpm, metro });
+  }, [publish, current, leaderSection, offsets, syncBpm, sync.role, anchor]);
 
   // Following: go where the leader is. A key or tempo the leader changes overrides your own; one they
   // didn't change stays as you set it.
@@ -831,9 +835,27 @@ export default function MusicStand({
   const songBpm = Math.round(parseFloat(view?.song.bpm ?? "")) || 0;
   const bpm = (current && tempos[current.item.id]) || songBpm;
   const beats = beatsPerBar(view?.song.timeSignature);
-  const metro = useMetronome(bpm || 100, beats, prefs?.click ?? true);
-  const stopMetro = metro.stop;
-  useEffect(() => stopMetro(), [index, stopMetro]);
+  // Following on a direct Wi-Fi link: the leader's click, moved onto this stand's clock. Joining takes
+  // one tap (browsers only allow sound after a tap); after that it starts and stops with the leader's.
+  const [joined, setJoined] = useState(false);
+  const leaderClick = following && sync.clockOffset !== null && sync.state?.metro ? sync.state.metro : null;
+  const sharedClick =
+    leaderClick && sync.clockOffset !== null ? { startAt: leaderClick.startAt - sync.clockOffset, bpm: leaderClick.bpm } : null;
+  const metro = useMetronome(sharedClick && joined ? sharedClick : anchor, beats, prefs?.click ?? true);
+  const unlockClick = metro.unlock;
+  /** The metronome button: join or leave the leader's click while it's playing, else start or stop this stand's own. */
+  const toggleClick = () => {
+    unlockClick();
+    if (sharedClick) {
+      setJoined((j) => !j);
+      setAnchor(null);
+      return;
+    }
+    setAnchor((a) => (a ? null : { startAt: clockNow() + 120, bpm: bpm || 100 }));
+  };
+  // A new song stops the click; a tempo change keeps it going, from the next beat.
+  useEffect(() => setAnchor(null), [index]);
+  useEffect(() => setAnchor((a) => (a && bpm && a.bpm !== bpm ? reanchor(a, bpm) : a)), [bpm]);
   const tap = useTapTempo();
   const setBpm = (v: number) => current && setTempos((t) => ({ ...t, [current.item.id]: Math.min(Math.max(Math.round(v), 30), 300) }));
   const sectionBlocks =
@@ -914,7 +936,7 @@ export default function MusicStand({
             {bpm > 0 && (
               <button
                 type="button"
-                onClick={metro.toggle}
+                onClick={toggleClick}
                 aria-pressed={metro.running}
                 aria-label={metro.running ? `Stop metronome (${bpm} BPM)` : `Start metronome at ${bpm} BPM`}
                 title={metro.running ? "Stop metronome" : "Start metronome"}
@@ -1043,6 +1065,16 @@ export default function MusicStand({
           <span>You moved on your own.</span>
           <button type="button" className="btn btn-sm btn-primary" onClick={() => setPaused(false)}>
             Back to {sync.leader.name}
+          </button>
+        </div>
+      )}
+      {sharedClick && !joined && (
+        <div className="flex shrink-0 items-center justify-center gap-3 border-b border-border bg-accent/12 px-3 py-1.5 text-sm">
+          <span>
+            {sync.leader?.name ?? "The leader"} started the click ({sharedClick.bpm} BPM).
+          </span>
+          <button type="button" className="btn btn-sm btn-primary" onClick={toggleClick}>
+            Join the click
           </button>
         </div>
       )}
@@ -1340,7 +1372,7 @@ export default function MusicStand({
                     />
                   </div>
                   <div className="flex gap-2">
-                    <button type="button" className={`btn btn-sm flex-1 ${metro.running ? "btn-primary" : ""}`} onClick={metro.toggle}>
+                    <button type="button" className={`btn btn-sm flex-1 ${metro.running ? "btn-primary" : ""}`} onClick={toggleClick}>
                       {metro.running ? "■ Stop" : `▶ Start${bpm ? "" : " at 100"}`}
                     </button>
                     <button
@@ -1358,6 +1390,17 @@ export default function MusicStand({
                     {beats} beats per bar{view.song.timeSignature ? ` (${view.song.timeSignature})` : ""}, first beat accented.
                     {!songBpm && " This song has no BPM saved."}
                   </p>
+                  {following && (
+                    <p className="text-xs text-muted">
+                      {sync.conn === "direct"
+                        ? sharedClick
+                          ? joined
+                            ? `Playing ${sync.leader?.name ?? "the leader"}'s click, on the same beat as the band. Stop to leave it.`
+                            : `${sync.leader?.name ?? "The leader"}'s click is playing. Start to join it on the same beat.`
+                          : "When the leader starts the click, linked stands can join it on the same beat."
+                        : "The leader's click is shared over a direct Wi-Fi link only. This stand is following over the internet, so its click is its own."}
+                    </p>
+                  )}
                   <Toggle label="Click sound (off: flash only)" on={prefs.click} onChange={(v) => setPrefs({ click: v })} />
                 </div>
               </>
