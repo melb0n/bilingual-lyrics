@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Bone } from "@/components/Skeleton";
 import { beatsPerBar, useMetronome, useTapTempo } from "@/components/useMetronome";
+import { useStandSync } from "@/components/useStandSync";
 import { chordSegments, chordedText } from "@/lib/chordpro";
 import { friendlyError } from "@/lib/errors";
 import type { PcoPlan } from "@/lib/pco";
@@ -379,6 +380,28 @@ function useFullscreen() {
   return { supported, on, toggle };
 }
 
+/** Band sync: linked stands. */
+function SyncIcon() {
+  return (
+    <svg
+      width="17"
+      height="17"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M4 12a8 8 0 0 1 13.7-5.6L20 8.7" />
+      <path d="M20 4v4.7h-4.7" />
+      <path d="M20 12a8 8 0 0 1-13.7 5.6L4 15.3" />
+      <path d="M4 20v-4.7h4.7" />
+    </svg>
+  );
+}
+
 function MetronomeIcon() {
   return (
     <svg
@@ -444,10 +467,13 @@ function soloStand(song: Song): StandData {
 export default function MusicStand({
   endpoint,
   shared = false,
+  link,
   soloSongId,
 }: {
   endpoint?: string;
   shared?: boolean;
+  /** The public stand link's code, when opened from one (lets band sync work without signing in). */
+  link?: string;
   /** Solo stand: just this site song, opened from the editor. */
   soloSongId?: string;
 }) {
@@ -459,9 +485,22 @@ export default function MusicStand({
   const [index, setIndex] = useState(0);
   const [prefs, setPrefsState] = useState<Prefs | null>(null);
   const [offsets, setOffsets] = useState<Record<string, number>>({});
+  /** Tempo changes per song (plan item) for this visit. */
+  const [tempos, setTempos] = useState<Record<string, number>>({});
   const [drawer, setDrawer] = useState(false);
   const full = useFullscreen();
   const toggleFull = full.toggle;
+  // Band sync: one stand leads; followers' stands go where the leader goes until they move on their own.
+  const sync = useStandSync(!solo && plan ? `${plan.serviceTypeId}/${plan.id}` : null, link);
+  const following = sync.role === "following";
+  const [paused, setPaused] = useState(false);
+  const manual = useRef(() => {});
+  manual.current = () => {
+    if (following) setPaused(true);
+    setPinned(null);
+  };
+  /** The part the leader tapped, so followers go to that part rather than the top of the page. */
+  const [pinned, setPinned] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
 
   useEffect(() => setPrefsState(readPrefs(prefsKey, solo ? SOLO_DEFAULTS : {})), [prefsKey, solo]);
@@ -503,6 +542,7 @@ export default function MusicStand({
   const go = useCallback(
     (i: number) => {
       if (!songs) return;
+      manual.current();
       setIndex(Math.max(0, Math.min(songs.length - 1, i)));
       setPage(0);
       scroller.current?.scrollTo({ top: 0 });
@@ -513,6 +553,7 @@ export default function MusicStand({
   /** Next/previous page, moving on to the next/previous song at either end. */
   const turn = useCallback(
     (dir: 1 | -1) => {
+      manual.current();
       if (paged && dir === 1 && page < pages - 1) return setPage(page + 1);
       if (paged && dir === -1 && page > 0) return setPage(page - 1);
       go(index + dir);
@@ -623,17 +664,22 @@ export default function MusicStand({
 
   // Which parts of the song are on screen now, to light up their song order buttons.
   const [onScreen, setOnScreen] = useState<Set<string>>(new Set());
+  const [pageStart, setPageStart] = useState<string | null>(null);
   useLayoutEffect(() => {
     const flow = flowRef.current;
     if (!paged || !flow || !step) return;
     const origin = flow.getBoundingClientRect().left;
     const ids = new Set<string>();
+    let start: string | null = null;
     for (const child of Array.from(flow.children)) {
-      for (const r of Array.from(child.getClientRects())) {
-        if (r.width > 0 && Math.floor((r.left - origin + 1) / step) === page) ids.add(child.id.replace(/^sec-/, ""));
-      }
+      const rects = Array.from(child.getClientRects()).filter((r) => r.width > 0);
+      const id = child.id.replace(/^sec-/, "");
+      for (const r of rects) if (Math.floor((r.left - origin + 1) / step) === page) ids.add(id);
+      // The first part that begins on this page (not one carried over from the page before).
+      if (!start && rects[0] && Math.floor((rects[0].left - origin + 1) / step) === page) start = id;
     }
     setOnScreen((old) => (sameSet(old, ids) ? old : ids));
+    setPageStart(start);
   }, [paged, page, pages, step, view, prefs?.easy, fontsLoaded]);
   useEffect(() => {
     const root = scroller.current;
@@ -664,6 +710,61 @@ export default function MusicStand({
     const x = el.getClientRects()[0]?.left - flow.getBoundingClientRect().left;
     setPage(Math.max(0, Math.min(pages - 1, Math.floor((x + 1) / step))));
   };
+
+  // Leading: share the song, the part on screen, the key and the tempo.
+  const leaderSection = (() => {
+    if (!view) return undefined;
+    if (pinned && onScreen.has(pinned)) return pinned;
+    if (paged && pageStart) return pageStart;
+    return view.song.sections.find((s) => onScreen.has(s.id))?.id;
+  })();
+  const publish = sync.publish;
+  const syncBpm = (current && tempos[current.item.id]) || Math.round(parseFloat(view?.song.bpm ?? "")) || undefined;
+  useEffect(() => {
+    if (!current) return;
+    publish({ item: current.item.id, section: leaderSection, offset: offsets[current.item.id] ?? 0, bpm: syncBpm });
+  }, [publish, current, leaderSection, offsets, syncBpm, sync.role]);
+
+  // Following: go where the leader is. A key or tempo the leader changes overrides your own; one they
+  // didn't change stays as you set it.
+  const applied = useRef<{ item?: string; offset?: number; bpm?: number }>({});
+  useEffect(() => {
+    applied.current = {};
+    setPaused(false);
+  }, [sync.role]);
+  useEffect(() => {
+    if (!paused) applied.current = {};
+  }, [paused]);
+  const lead = sync.state;
+  useEffect(() => {
+    if (!following || paused || !lead?.leader || !lead.item || !songs) return;
+    const item = lead.item;
+    const was = applied.current;
+    if (item !== was.item) {
+      const i = songs.findIndex((s) => s.item.id === item);
+      if (i >= 0 && i !== index) {
+        setIndex(i);
+        setPage(0);
+        scroller.current?.scrollTo({ top: 0 });
+      }
+    }
+    if (lead.offset !== undefined && (lead.offset !== was.offset || item !== was.item)) {
+      const off = lead.offset;
+      setOffsets((o) => (o[item] === off ? o : { ...o, [item]: off }));
+    }
+    if (lead.bpm && (lead.bpm !== was.bpm || item !== was.item)) {
+      const b = lead.bpm;
+      setTempos((t) => (t[item] === b ? t : { ...t, [item]: b }));
+    }
+    applied.current = { item, offset: lead.offset, bpm: lead.bpm };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [following, paused, lead?.v, lead?.leader?.id, songs]);
+  // ...and to the leader's part, once that song is laid out (and again if the screen changes size).
+  useLayoutEffect(() => {
+    if (!following || paused || !lead?.leader || !lead.section || current?.item.id !== lead.item) return;
+    showSection(lead.section);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [following, paused, lead?.v, lead?.section, current?.item.id, pages, step]);
 
   // Tap the left or right side of the chart, or swipe, to turn pages.
   const touch = useRef<{ x: number; y: number } | null>(null);
@@ -696,7 +797,11 @@ export default function MusicStand({
             type="button"
             title={`${here ? "On screen: " : "Go to "}${c.section.name}`}
             aria-current={here ? "location" : undefined}
-            onClick={() => showSection(c.section.id)}
+            onClick={() => {
+              manual.current();
+              setPinned(c.section.id);
+              showSection(c.section.id);
+            }}
             className={`rounded-md border px-2 py-1 text-xs font-semibold transition-colors ${
               here ? "border-accent bg-accent text-[var(--accent-fg)]" : "border-border text-muted hover:border-accent hover:text-accent"
             }`}
@@ -723,7 +828,6 @@ export default function MusicStand({
     setPrefs(v === "side" ? { lang: "both", layout: "side" } : v === "both" ? { lang: "both", layout: "stacked" } : { lang: v });
 
   // Metronome: the song's BPM, adjustable per song for this visit. It stops when the song changes.
-  const [tempos, setTempos] = useState<Record<string, number>>({});
   const songBpm = Math.round(parseFloat(view?.song.bpm ?? "")) || 0;
   const bpm = (current && tempos[current.item.id]) || songBpm;
   const beats = beatsPerBar(view?.song.timeSignature);
@@ -869,6 +973,48 @@ export default function MusicStand({
             </div>
           </>
         )}
+        {sync.enabled && (
+          <button
+            type="button"
+            onClick={() => (sync.role === "off" && sync.otherLeader ? sync.follow() : setDrawer(true))}
+            title={
+              sync.role === "leading"
+                ? "You're leading the band"
+                : following
+                  ? `Following ${sync.leader?.name ?? "the leader"}`
+                  : sync.otherLeader
+                    ? `Follow ${sync.otherLeader.name}: go where they go`
+                    : "Band sync: lead or follow"
+            }
+            className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-sm font-semibold transition-colors ${
+              sync.role !== "off"
+                ? "border-accent bg-accent/15"
+                : sync.otherLeader
+                  ? "border-accent text-accent hover:bg-accent/10"
+                  : "border-border bg-surface hover:bg-surface-2"
+            }`}
+          >
+            {sync.role !== "off" ? (
+              <span
+                className={`h-2 w-2 rounded-full ${sync.role === "leading" || (sync.leader && !paused) ? "bg-emerald-400" : "bg-amber-400"}`}
+                aria-hidden
+              />
+            ) : (
+              <SyncIcon />
+            )}
+            <span className={sync.role === "off" && !sync.otherLeader ? "hidden xl:inline" : "max-w-[9rem] truncate"}>
+              {sync.role === "leading"
+                ? "Leading"
+                : following
+                  ? sync.leader
+                    ? `Following ${sync.leader.name}`
+                    : "Following"
+                  : sync.otherLeader
+                    ? `Follow ${sync.otherLeader.name}`
+                    : "Sync"}
+            </span>
+          </button>
+        )}
         {full.supported && (
           <button
             type="button"
@@ -890,6 +1036,24 @@ export default function MusicStand({
           ☰
         </button>
       </header>
+
+      {/* Band sync notices */}
+      {following && paused && sync.leader && (
+        <div className="flex shrink-0 items-center justify-center gap-3 border-b border-border bg-amber-400/12 px-3 py-1.5 text-sm">
+          <span>You moved on your own.</span>
+          <button type="button" className="btn btn-sm btn-primary" onClick={() => setPaused(false)}>
+            Back to {sync.leader.name}
+          </button>
+        </div>
+      )}
+      {following && !sync.leader && (
+        <div className="shrink-0 border-b border-border bg-surface-2 px-3 py-1.5 text-center text-sm text-muted">
+          Waiting for someone to lead… Your stand will follow as soon as they do.
+        </div>
+      )}
+      {sync.role === "off" && sync.error && !drawer && (
+        <div className="shrink-0 border-b border-border bg-amber-400/12 px-3 py-1.5 text-center text-sm">{sync.error}</div>
+      )}
 
       {/* Metronome pulse: a bar the whole band can see, restarting its fade on every beat */}
       {metro.running && (
@@ -1195,6 +1359,89 @@ export default function MusicStand({
                     {!songBpm && " This song has no BPM saved."}
                   </p>
                   <Toggle label="Click sound (off: flash only)" on={prefs.click} onChange={(v) => setPrefs({ click: v })} />
+                </div>
+              </>
+            )}
+
+            {sync.enabled && (
+              <>
+                <div className="mt-2 text-[11px] font-bold uppercase tracking-wider text-muted">Band sync</div>
+                <div className="space-y-2 rounded-xl border border-border p-3 text-sm">
+                  {sync.role === "leading" ? (
+                    <>
+                      <p>
+                        <span className="mr-1.5 inline-block h-2 w-2 rounded-full bg-emerald-400" aria-hidden />
+                        <b>You&apos;re leading.</b> Everyone following sees your song, the part you&apos;re on, your key and tempo.
+                      </p>
+                      <button type="button" className="btn btn-sm w-full" onClick={sync.stop}>
+                        Stop leading
+                      </button>
+                    </>
+                  ) : following ? (
+                    <>
+                      <p>
+                        {sync.leader ? (
+                          <>
+                            Following <b>{sync.leader.name}</b>. Your stand goes where they go. Turning a page yourself pauses it.
+                          </>
+                        ) : (
+                          "Following. Waiting for someone to lead."
+                        )}
+                      </p>
+                      {paused && sync.leader && (
+                        <button type="button" className="btn btn-sm btn-primary w-full" onClick={() => setPaused(false)}>
+                          Back to {sync.leader.name}
+                        </button>
+                      )}
+                      <button type="button" className="btn btn-sm w-full" onClick={sync.stop}>
+                        Stop following
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-muted">
+                        {sync.otherLeader ? (
+                          <>
+                            <b className="text-foreground">{sync.otherLeader.name}</b> is leading. Follow to see their song, part, key and
+                            tempo.
+                          </>
+                        ) : (
+                          "One person leads, and everyone who follows sees the same song, part, key and tempo."
+                        )}
+                      </p>
+                      {sync.otherLeader && (
+                        <button type="button" className="btn btn-sm btn-primary w-full" onClick={sync.follow}>
+                          Follow {sync.otherLeader.name}
+                        </button>
+                      )}
+                      <label className="block">
+                        <span className="label">Your name (shown to the band when you lead)</span>
+                        <input
+                          className="input"
+                          value={sync.name}
+                          maxLength={40}
+                          placeholder="e.g. Ana (keys)"
+                          onChange={(e) => sync.setName(e.target.value)}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className={`btn btn-sm w-full ${sync.otherLeader ? "" : "btn-primary"}`}
+                        onClick={() => {
+                          if (sync.otherLeader && !confirm(`Take over leading from ${sync.otherLeader.name}?`)) return;
+                          sync.lead(Boolean(sync.otherLeader));
+                        }}
+                      >
+                        {sync.otherLeader ? "Take over leading" : "Lead the band"}
+                      </button>
+                      {!sync.otherLeader && (
+                        <button type="button" className="btn btn-sm w-full" onClick={sync.follow}>
+                          Follow (wait for a leader)
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {sync.error && <p className="text-xs text-warning">{sync.error}</p>}
                 </div>
               </>
             )}

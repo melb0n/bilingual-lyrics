@@ -235,3 +235,13 @@ On **Plans**, editors can click **Share** on a service to copy a public Music St
 (for example Sunday Service). Anyone with the link can view the set, chords and lyrics without signing in.
 It always shows the current service: that day's service until the day ends (Eastern time, or set
 `CHURCH_TIME_ZONE`), then the next one. **Reset link** makes a new link and stops the old one working.
+
+### Band sync
+
+On a service's Music Stand (signed in, or from the public link), one musician opens the menu and taps
+**Lead the band**. Everyone else taps **Follow** (the button at the top shows who's leading). Followers'
+stands go to the leader's song and part, in the leader's key and tempo. A follower who turns a page
+themselves is paused until they tap **Back to** the leader. Someone else can **Take over leading**, and a
+leader who closes the page stops leading after about a minute and a half. Stands check in every 2 seconds
+while following, so a change reaches everyone within a couple of seconds. The metronome itself isn't
+shared: each stand starts its own click.
