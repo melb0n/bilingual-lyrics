@@ -39,13 +39,13 @@ export function reanchor(a: Anchor, bpm: number, from = clockNow() + 60): Anchor
  * for the visual pulse. With sound off it still keeps time, for a silent visual beat.
  * Browsers only allow sound after a tap: call `unlock()` from one before the first anchor.
  */
-export function useMetronome(anchor: Anchor | null, beats: number, sound: boolean) {
+export function useMetronome(anchor: Anchor | null, beats: number, sound: boolean, nudgeMs = 0) {
   const [beat, setBeat] = useState(-1);
   const [count, setCount] = useState(0);
   const [unlocked, setUnlocked] = useState(false);
   const ctx = useRef<AudioContext | null>(null);
-  const settings = useRef({ beats, sound });
-  settings.current = { beats, sound };
+  const settings = useRef({ beats, sound, nudgeMs });
+  settings.current = { beats, sound, nudgeMs };
 
   const unlock = useCallback(() => {
     if (!ctx.current) {
@@ -66,11 +66,12 @@ export function useMetronome(anchor: Anchor | null, beats: number, sound: boolea
     }
     const step = beatMs(bpm);
     /** The audio clock time at which a sound comes out of the speaker at clock time `at`. */
+    // (The browser's output timestamp would be more precise, but some browsers, Safari among them,
+    // report it on another time base, which puts the click at an arbitrary point in the beat.)
     const audioTime = (at: number) => {
-      const ts = ac.getOutputTimestamp?.();
-      // The output timestamp includes the device's own output delay, so stands line up what's heard.
-      if (ts && ts.contextTime && ts.performanceTime) return ts.contextTime + (at - performance.timeOrigin - ts.performanceTime) / 1000;
-      return ac.currentTime + (at - clockNow()) / 1000;
+      // The device's own output delay, where the browser reports it (and it's believable).
+      const out = typeof ac.outputLatency === "number" && ac.outputLatency > 0 && ac.outputLatency < 0.5 ? ac.outputLatency : 0;
+      return ac.currentTime + (at - clockNow() + settings.current.nudgeMs) / 1000 - out;
     };
     // Join mid-bar on the right beat when the anchor is already running.
     let n = Math.max(0, Math.ceil((clockNow() + 30 - startAt) / step));

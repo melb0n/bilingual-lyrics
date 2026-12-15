@@ -37,6 +37,8 @@ interface Prefs {
   layout: "stacked" | "side";
   /** Easier to read (dyslexia): Lexend font, more space between letters, words and lines, softer contrast. */
   easy: boolean;
+  /** Moves this device's click earlier (−) or later (+), in ms, to line up by ear (e.g. Bluetooth delay). */
+  clickNudge: number;
 }
 const PREFS_KEY = "music-stand";
 const defaultPrefs = (): Prefs => {
@@ -54,6 +56,7 @@ const defaultPrefs = (): Prefs => {
     capo: 0,
     layout: "stacked",
     easy: false,
+    clickNudge: 0,
   };
 };
 /** The solo stand (one song from the editor) keeps its own settings, starting side by side. */
@@ -841,7 +844,7 @@ export default function MusicStand({
   const leaderClick = following && sync.clockOffset !== null && sync.state?.metro ? sync.state.metro : null;
   const sharedClick =
     leaderClick && sync.clockOffset !== null ? { startAt: leaderClick.startAt - sync.clockOffset, bpm: leaderClick.bpm } : null;
-  const metro = useMetronome(sharedClick && joined ? sharedClick : anchor, beats, prefs?.click ?? true);
+  const metro = useMetronome(sharedClick && joined ? sharedClick : anchor, beats, prefs?.click ?? true, prefs?.clickNudge ?? 0);
   const unlockClick = metro.unlock;
   /** The metronome button: join or leave the leader's click while it's playing, else start or stop this stand's own. */
   const toggleClick = () => {
@@ -1390,6 +1393,27 @@ export default function MusicStand({
                     {beats} beats per bar{view.song.timeSignature ? ` (${view.song.timeSignature})` : ""}, first beat accented.
                     {!songBpm && " This song has no BPM saved."}
                   </p>
+                  {sync.role !== "off" && (
+                    <div className="flex items-center justify-between gap-3 text-sm">
+                      <span>
+                        Click timing on this device
+                        <span className="block text-xs text-muted">
+                          If this click sounds ahead of or behind the band&apos;s, move it until they match.
+                        </span>
+                      </span>
+                      <Stepper
+                        value={prefs.clickNudge ? `${prefs.clickNudge > 0 ? "+" : ""}${prefs.clickNudge} ms` : "0 ms"}
+                        mono={false}
+                        onDown={() => setPrefs({ clickNudge: Math.max(-400, prefs.clickNudge - 10) })}
+                        onUp={() => setPrefs({ clickNudge: Math.min(400, prefs.clickNudge + 10) })}
+                      />
+                    </div>
+                  )}
+                  {following && sync.conn === "direct" && sync.clockRtt !== null && (
+                    <p className="text-xs text-muted">
+                      Clock matched with the leader&apos;s to within {Math.max(1, Math.round(sync.clockRtt / 2))} ms.
+                    </p>
+                  )}
                   {following && (
                     <p className="text-xs text-muted">
                       {sync.conn === "direct"

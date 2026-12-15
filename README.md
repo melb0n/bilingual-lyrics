@@ -258,5 +258,7 @@ click**: one tap (browsers only play sound after a tap) and it clicks on the sam
 and from then on starts, stops and changes tempo with the leader's. Linked stands measure the difference
 between their clock and the leader's over the Wi-Fi every few seconds and schedule each beat for the
 same moment, so the clicks line up within a few milliseconds. Bluetooth headphones and speakers add their
-own delay (often 100–300 ms), so use wired ones for the click. Stands following over the internet keep
+own delay (often 100–300 ms), so use wired ones for the click. If one device still sounds ahead or
+behind, **Click timing on this device** (menu → Metronome, while leading or following) moves its click
+earlier or later in 10 ms steps; it's remembered on that device. Stands following over the internet keep
 their own click.

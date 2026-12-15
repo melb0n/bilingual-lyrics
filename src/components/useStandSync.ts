@@ -203,6 +203,7 @@ export function useStandSync(channel: string | null, link?: string) {
   const lastSeq = useRef(-1);
   // How far the leader's clock is ahead of this one (ms), from the quickest of recent round trips.
   const [clockOffset, setClockOffset] = useState<number | null>(null);
+  const [clockRtt, setClockRtt] = useState<number | null>(null);
   const samples = useRef<{ rtt: number; offset: number }[]>([]);
   const pinger = useRef(0);
   const stopPinging = () => {
@@ -239,6 +240,7 @@ export function useStandSync(channel: string | null, link?: string) {
               samples.current = [...samples.current, { rtt, offset: m.t1 - (m.t0 + now) / 2 }].slice(-12);
               const best = samples.current.reduce((a, b) => (b.rtt < a.rtt ? b : a));
               setClockOffset((o) => (o !== null && Math.abs(o - best.offset) < 1 ? o : best.offset));
+              setClockRtt(Math.round(best.rtt));
               return;
             }
             if (m.type !== "state" || m.seq <= lastSeq.current) return;
@@ -474,5 +476,7 @@ export function useStandSync(channel: string | null, link?: string) {
     followers,
     /** Following directly: how far the leader's clock is ahead of this stand's (ms), once measured. */
     clockOffset: conn === "direct" ? clockOffset : null,
+    /** The quickest round trip to the leader (ms): the clocks match to within half of it. */
+    clockRtt: conn === "direct" && clockOffset !== null ? clockRtt : null,
   };
 }
