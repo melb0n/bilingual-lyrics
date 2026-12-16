@@ -39,6 +39,8 @@ interface Prefs {
   easy: boolean;
   /** Reading guide: highlight the line being read, and dim the rest a little. */
   guide: boolean;
+  /** Turning pages: repeat a part's name at the top of a column or page it carries on into. */
+  contHeads: boolean;
   /** Moves this device's click earlier (−) or later (+), in ms, to line up by ear (e.g. Bluetooth delay). */
   clickNudge: number;
 }
@@ -60,6 +62,7 @@ const defaultPrefs = (): Prefs => {
     easy: false,
     clickNudge: 0,
     guide: false,
+    contHeads: true,
   };
 };
 /** The solo stand (one song from the editor) keeps its own settings, starting side by side. */
@@ -210,7 +213,7 @@ function SectionBlock({
   const second = otherLang(primary);
   if (side && mode === "both") {
     return (
-      <section id={`sec-${section.id}`} className="mb-5 break-inside-avoid scroll-mt-16">
+      <section id={`sec-${section.id}`} data-name={section.name} className="mb-5 break-inside-avoid scroll-mt-16">
         <h3 className="mb-1.5 text-[0.55em] font-bold uppercase tracking-[0.08em] text-accent">
           {section.name}
           {times > 1 && <span className="ml-1.5 font-medium normal-case tracking-normal text-muted">×{times}</span>}
@@ -243,7 +246,7 @@ function SectionBlock({
     );
   }
   return (
-    <section id={`sec-${section.id}`} className="mb-5 break-inside-avoid scroll-mt-16">
+    <section id={`sec-${section.id}`} data-name={section.name} className="mb-5 break-inside-avoid scroll-mt-16">
       <h3 className="mb-1.5 text-[0.55em] font-bold uppercase tracking-[0.08em] text-accent">
         {section.name}
         {times > 1 && <span className="ml-1.5 font-medium normal-case tracking-normal text-muted">×{times}</span>}
@@ -664,9 +667,38 @@ export default function MusicStand({
       live = false;
     };
   }, [prefs?.easy]);
+  /**
+   * Continuation headers: a part that carries on into the next column or page gets its name repeated at
+   * the top there. Adding a header can push lines along, so repeat until the layout settles.
+   */
+  const markContinued = (flow: HTMLElement) => {
+    flow.querySelectorAll("[data-cont]").forEach((el) => el.removeAttribute("data-cont"));
+    if (!prefs?.contHeads) return;
+    const colW = twoCols ? (box.w - GAP) / 2 : box.w;
+    const pitch = colW + GAP;
+    for (let pass = 0; pass < 4; pass++) {
+      const left = flow.getBoundingClientRect().left;
+      const want = new Map<Element, string>();
+      for (const sec of Array.from(flow.querySelectorAll<HTMLElement>("section[data-name]"))) {
+        let col = -1;
+        for (const row of Array.from(sec.querySelectorAll<HTMLElement>(".stand-row"))) {
+          const r = row.getClientRects()[0];
+          if (!r) continue;
+          const c = Math.floor((r.left + r.width / 2 - left) / pitch);
+          if (col >= 0 && c !== col) want.set(row, sec.dataset.name ?? "");
+          col = c;
+        }
+      }
+      const have = Array.from(flow.querySelectorAll("[data-cont]"));
+      if (have.length === want.size && have.every((el) => want.has(el))) return;
+      have.forEach((el) => el.removeAttribute("data-cont"));
+      want.forEach((name, el) => el.setAttribute("data-cont", name));
+    }
+  };
   useLayoutEffect(() => {
     const flow = flowRef.current;
     if (!paged || !flow || !box.w) return setPages(1);
+    markContinued(flow);
     // The chart's own box moves with the page shift, so this is a position from the chart's start.
     const left = flow.getBoundingClientRect().left;
     let right = 0;
@@ -676,7 +708,7 @@ export default function MusicStand({
     setPages(n);
     if (page > n - 1) setPage(n - 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [paged, view, box, prefs?.size, prefs?.chords, prefs?.cols, prefs?.easy, fontsLoaded]);
+  }, [paged, view, box, prefs?.size, prefs?.chords, prefs?.cols, prefs?.easy, prefs?.layout, prefs?.contHeads, fontsLoaded]);
 
   // Which parts of the song are on screen now, to light up their song order buttons.
   const [onScreen, setOnScreen] = useState<Set<string>>(new Set());
@@ -1652,6 +1684,11 @@ export default function MusicStand({
             </div>
             <div>
               <Toggle label="Easy reading (dyslexia-friendly font and spacing)" on={prefs.easy} onChange={(v) => setPrefs({ easy: v })} />
+              <Toggle
+                label="Repeat a part's name where it continues on a new column or page"
+                on={prefs.contHeads}
+                onChange={(v) => setPrefs({ contHeads: v })}
+              />
               <Toggle label="Reading guide (highlight the current line)" on={prefs.guide} onChange={(v) => setPrefs({ guide: v })} />
               {prefs.guide && (
                 <p className="-mt-1 pb-1.5 text-xs text-muted">

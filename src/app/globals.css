@@ -150,6 +150,21 @@ body {
   --border: #3a3934;
 }
 
+/* Continuation header: a part's name again where it carries on into a new column or page. */
+.stand-row[data-cont]::before {
+  content: attr(data-cont) " (cont.)";
+  display: block;
+  grid-column: 1 / -1;
+  margin-bottom: 0.375rem;
+  font-size: 0.55em;
+  font-weight: 700;
+  font-style: normal;
+  letter-spacing: 0.08em;
+  line-height: 1.5;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
 /* Reading guide: the current line stands out, the rest steps back a little. */
 .stand-guide .stand-row {
   margin-inline: -0.3em;
