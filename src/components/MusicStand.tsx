@@ -858,6 +858,18 @@ export default function MusicStand({
   };
   // A new song stops the click; a tempo change keeps it going, from the next beat.
   useEffect(() => setAnchor(null), [index]);
+  // A new song opens in its own main language: EN or ES picked for one song doesn't carry over.
+  // (Both and Side by side stay, since they show the main language first anyway.)
+  useEffect(
+    () =>
+      setPrefsState((p) => {
+        if (!p || (p.lang !== "en" && p.lang !== "es")) return p;
+        const next = { ...p, lang: "main" as const };
+        savePrefs(prefsKey, next);
+        return next;
+      }),
+    [index, prefsKey],
+  );
   useEffect(() => setAnchor((a) => (a && bpm && a.bpm !== bpm ? reanchor(a, bpm) : a)), [bpm]);
   const tap = useTapTempo();
   const setBpm = (v: number) => current && setTempos((t) => ({ ...t, [current.item.id]: Math.min(Math.max(Math.round(v), 30), 300) }));
