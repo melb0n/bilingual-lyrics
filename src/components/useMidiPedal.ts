@@ -105,30 +105,45 @@ export function useMidiPedal(enabled: boolean, device: string, onPress: (s: Peda
     let live = true;
     const onMessage = (e: MIDIMessageEvent) => {
       // Timing clock and active sensing would flood the log; pedals don't use them.
-      if (e.data && e.data[0] < 0xf0) receive(e.data, "pedal");
+      const data = e?.data ? Uint8Array.from(e.data as ArrayLike<number>) : null;
+      if (data && data.length && data[0] < 0xf0) receive(data, "pedal");
+    };
+    /** All inputs. MIDI apps on iPad (e.g. Web MIDI Browser) supply their own MIDIAccess, which may not be a Map. */
+    const allInputs = (a: MIDIAccess): MIDIInput[] => {
+      const out: MIDIInput[] = [];
+      try {
+        const ins = a.inputs as unknown as { forEach?: (f: (i: MIDIInput) => void) => void; values?: () => Iterable<MIDIInput> };
+        if (typeof ins?.forEach === "function") ins.forEach((i) => out.push(i));
+        else if (typeof ins?.values === "function") for (const i of ins.values()) out.push(i);
+        else if (ins) for (const i of Object.values(ins as Record<string, MIDIInput>)) out.push(i);
+      } catch {}
+      return out.filter((i) => i && typeof i === "object");
+    };
+    /** Stop listening to an input and close it if it's open (where the browser lets us). */
+    const release = (input: MIDIInput) => {
+      try {
+        input.onmidimessage = null;
+        if (input.connection === "open" && typeof input.close === "function") Promise.resolve(input.close()).catch(() => {});
+      } catch {}
     };
     const attach = () => {
       if (!access) return;
-      const inputs: MIDIInput[] = [];
-      access.inputs.forEach((input) => input.state === "connected" && inputs.push(input));
+      const all = allInputs(access);
+      const inputs = all.filter((i) => i.state !== "disconnected");
       const name = (i: MIDIInput) => i.name || "MIDI device";
       const pedal =
         device === NO_PEDAL ? undefined : device ? inputs.find((i) => name(i) === device) : inputs.find((i) => PEDAL_NAME.test(name(i)));
-      access.inputs.forEach((input) => {
-        if (input === pedal) {
-          input.onmidimessage = onMessage;
-        } else {
-          // Leave every other device closed: not listened to, and free for other apps.
-          input.onmidimessage = null;
-          if (input.connection === "open") input.close().catch(() => {});
-        }
+      all.forEach((input) => {
+        if (input === pedal) input.onmidimessage = onMessage;
+        // Leave every other device closed: not listened to, and free for other apps.
+        else release(input);
       });
       setDevices(inputs.map(name));
       setActive(pedal ? name(pedal) : null);
     };
     setStatus("asking");
-    navigator
-      .requestMIDIAccess()
+    Promise.resolve()
+      .then(() => navigator.requestMIDIAccess())
       .then((a) => {
         if (!live) return;
         access = a;
@@ -142,10 +157,7 @@ export function useMidiPedal(enabled: boolean, device: string, onPress: (s: Peda
       live = false;
       if (access) {
         access.onstatechange = null;
-        access.inputs.forEach((input) => {
-          input.onmidimessage = null;
-          if (input.connection === "open") input.close().catch(() => {});
-        });
+        allInputs(access).forEach(release);
       }
     };
   }, [enabled, device, receive]);

@@ -12,17 +12,25 @@ const ID_KEY = "stand-device-id";
 const NAME_KEY = "stand-sync-name";
 const ROLE_KEY = "stand-sync-role";
 
+/** A random id. crypto.randomUUID is missing in older iOS and some in-app browsers. */
+function newId(): string {
+  try {
+    if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  } catch {}
+  return Array.from({ length: 4 }, () => Math.random().toString(36).slice(2, 10)).join("-");
+}
+
 /** This device's id for band sync, kept across reloads so a leader who refreshes still leads. */
 function deviceId(): string {
   try {
     let id = localStorage.getItem(ID_KEY);
     if (!id) {
-      id = crypto.randomUUID();
+      id = newId();
       localStorage.setItem(ID_KEY, id);
     }
     return id;
   } catch {
-    return crypto.randomUUID();
+    return newId();
   }
 }
 const load = (k: string) => {
