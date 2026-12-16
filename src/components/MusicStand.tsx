@@ -37,6 +37,8 @@ interface Prefs {
   layout: "stacked" | "side";
   /** Easier to read (dyslexia): Lexend font, more space between letters, words and lines, softer contrast. */
   easy: boolean;
+  /** Reading guide: highlight the line being read, and dim the rest a little. */
+  guide: boolean;
   /** Moves this device's click earlier (−) or later (+), in ms, to line up by ear (e.g. Bluetooth delay). */
   clickNudge: number;
 }
@@ -57,6 +59,7 @@ const defaultPrefs = (): Prefs => {
     layout: "stacked",
     easy: false,
     clickNudge: 0,
+    guide: false,
   };
 };
 /** The solo stand (one song from the editor) keeps its own settings, starting side by side. */
@@ -226,7 +229,7 @@ function SectionBlock({
                   .filter((l) => !isPageMarker(l))
               : [];
           return Array.from({ length: Math.max(left.length, right.length) }, (_, i) => (
-            <div key={`${slide.id}-${i}`} className="grid break-inside-avoid grid-cols-2 gap-x-[5%]">
+            <div key={`${slide.id}-${i}`} className="stand-row grid break-inside-avoid grid-cols-2 gap-x-[5%]">
               <div className="min-w-0">
                 {left[i] !== undefined && <StandLine line={left[i]} steps={steps} flats={flats} chords={chords} />}
               </div>
@@ -257,13 +260,13 @@ function SectionBlock({
             .split("\n")
             .filter((l) => !isPageMarker(l))
             .map((l, i) => (
-              <div key={`${slide.id}-${i}`} className="stand-line mb-2 text-[0.9em] italic text-[var(--second)]">
+              <div key={`${slide.id}-${i}`} className="stand-row stand-line mb-2 text-[0.9em] italic text-[var(--second)]">
                 {tidyLine(l)}
               </div>
             ));
         }
         return lines.map((l, i) => (
-          <div key={`${slide.id}-${i}`} className="break-inside-avoid">
+          <div key={`${slide.id}-${i}`} className="stand-row break-inside-avoid">
             <StandLine line={l} steps={steps} flats={flats} chords={chords} />
             {below[i]?.trim() && (
               <div className="stand-line -mt-1 mb-2.5 text-[0.88em] leading-snug text-[var(--second)]">{tidyLine(below[i])}</div>
@@ -566,10 +569,18 @@ export default function MusicStand({
     [paged, page, pages, go, index],
   );
 
+  const guideKeys = useRef(false);
+  const guideStep = useRef<(d: 1 | -1) => void>(() => {});
   // Arrow keys / Page keys turn pages, then change songs.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.closest("input, select, textarea")) return;
+      // Reading guide: Down and Up move it a line.
+      if (guideKeys.current && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+        e.preventDefault();
+        guideStep.current(e.key === "ArrowDown" ? 1 : -1);
+        return;
+      }
       // Page turner pedals usually send arrows or Page Up/Down.
       const fwd = ["ArrowRight", "PageDown"].concat(paged ? ["ArrowDown", " "] : []);
       const back = ["ArrowLeft", "PageUp"].concat(paged ? ["ArrowUp"] : []);
@@ -773,10 +784,69 @@ export default function MusicStand({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [following, paused, sync.rev, lead?.section, current?.item.id, pages, step]);
 
+  /* Reading guide: one line (with its translation) highlighted at a time. */
+  const guideOn = Boolean(prefs?.guide);
+  guideKeys.current = guideOn;
+  const [guide, setGuide] = useState(0);
+  const chartRoot = () => (paged ? flowRef.current : scroller.current);
+  const guideRows = () => Array.from(chartRoot()?.querySelectorAll<HTMLElement>(".stand-row") ?? []).filter((r) => r.textContent?.trim());
+  const rowPage = (el: HTMLElement) => {
+    const flow = flowRef.current;
+    const r = el.getClientRects()[0];
+    if (!flow || !r || !step) return 0;
+    // By its middle: the highlight's padding reaches a little past the column's edge.
+    return Math.floor((r.left + r.width / 2 - flow.getBoundingClientRect().left) / step);
+  };
+  /** Put the guide on row i, turning to its page (or scrolling to it) when it's out of view. */
+  const placeGuide = (i: number) => {
+    const rows = guideRows();
+    if (!rows.length) return;
+    const n = Math.max(0, Math.min(rows.length - 1, i));
+    setGuide(n);
+    const el = rows[n];
+    if (paged) {
+      const p = rowPage(el);
+      if (p !== page) {
+        manual.current();
+        setPage(Math.max(0, Math.min(pages - 1, p)));
+      }
+    } else el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  };
+  const moveGuide = (d: 1 | -1) => placeGuide(guide + d);
+  guideStep.current = moveGuide;
+  /** A tap on a line moves the guide there. Returns true when it did. */
+  const pickGuide = (target: EventTarget) => {
+    if (!guideOn) return false;
+    const row = (target as HTMLElement).closest?.(".stand-row");
+    const i = row ? guideRows().indexOf(row as HTMLElement) : -1;
+    if (i < 0) return false;
+    setGuide(i);
+    return true;
+  };
+  // A new song starts the guide at its first line.
+  useEffect(() => setGuide(0), [index]);
+  // Turning a page some other way (a tap, a pedal, the leader) puts the guide on that page's first line.
+  useLayoutEffect(() => {
+    if (!guideOn || !paged) return;
+    const rows = guideRows();
+    if (rows[guide] && rowPage(rows[guide]) === page) return;
+    const first = rows.findIndex((r) => rowPage(r) === page);
+    if (first >= 0) setGuide(first);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, guideOn, paged, pages, step]);
+  // Mark the guided line (after every render, since the chart re-renders as settings change).
+  useEffect(() => {
+    const root = chartRoot();
+    if (!root) return;
+    root.querySelectorAll("[data-guide]").forEach((el) => el.removeAttribute("data-guide"));
+    if (guideOn) guideRows()[guide]?.setAttribute("data-guide", "");
+  });
+
   // Tap the left or right side of the chart, or swipe, to turn pages.
   const touch = useRef<{ x: number; y: number } | null>(null);
   const onChartClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest("button, a")) return;
+    if (pickGuide(e.target)) return;
     const r = e.currentTarget.getBoundingClientRect();
     const f = (e.clientX - r.left) / r.width;
     if (f < 0.33) turn(-1);
@@ -790,6 +860,8 @@ export default function MusicStand({
     const dx = e.changedTouches[0].clientX - t.x;
     const dy = e.changedTouches[0].clientY - t.y;
     if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) turn(dx < 0 ? 1 : -1);
+    // Reading guide: swipe up for the next line, down for the one before.
+    else if (guideOn && paged && Math.abs(dy) > 40 && Math.abs(dy) > Math.abs(dx) * 1.5) moveGuide(dy < 0 ? 1 : -1);
   };
   const partsNav = view && prefs?.order && view.chips.length > 1 && (
     <nav
@@ -1157,7 +1229,8 @@ export default function MusicStand({
       {/* Chart */}
       <main
         ref={scroller}
-        className={`min-h-0 flex-1 px-4 py-4 sm:px-6 ${paged && view ? "flex flex-col overflow-hidden" : "overflow-y-auto"}`}
+        onClick={(e) => !paged && pickGuide(e.target)}
+        className={`min-h-0 flex-1 px-4 py-4 sm:px-6 ${paged && view ? "flex flex-col overflow-hidden" : "overflow-y-auto"} ${guideOn ? "stand-guide" : ""}`}
       >
         {!songs || !prefs ? (
           <div className="space-y-3" role="status" aria-label="Loading the Music Stand">
@@ -1579,6 +1652,12 @@ export default function MusicStand({
             </div>
             <div>
               <Toggle label="Easy reading (dyslexia-friendly font and spacing)" on={prefs.easy} onChange={(v) => setPrefs({ easy: v })} />
+              <Toggle label="Reading guide (highlight the current line)" on={prefs.guide} onChange={(v) => setPrefs({ guide: v })} />
+              {prefs.guide && (
+                <p className="-mt-1 pb-1.5 text-xs text-muted">
+                  Tap a line to move the guide there. ↓ and ↑ keys, or a swipe up or down, go line by line.
+                </p>
+              )}
               <Toggle label="Dark stage mode" on={prefs.dark} onChange={(v) => setPrefs({ dark: v })} />
               <Toggle label="Two columns (tablet and larger)" on={prefs.cols} onChange={(v) => setPrefs({ cols: v })} />
               <Toggle label="Show song order" on={prefs.order} onChange={(v) => setPrefs({ order: v })} />
