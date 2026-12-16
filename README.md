@@ -236,6 +236,15 @@ On **Plans**, editors can click **Share** on a service to copy a public Music St
 It always shows the current service: that day's service until the day ends (Eastern time, or set
 `CHURCH_TIME_ZONE`), then the next one. **Reset link** makes a new link and stops the old one working.
 
+### Foot pedals
+
+Page-turner pedals that type arrow keys or Page Up/Down work anywhere. **MIDI foot pedals** (e.g. iRig
+BlueBoard): turn on **MIDI foot pedal** in the Music Stand menu. Switch A turns back a page, B forward,
+C goes to the previous song, D the next. It understands notes C3–F3, CC 20–23 and Program Change 1–4,
+which covers the BlueBoard's factory modes. MIDI needs Chrome or Edge on a computer or Android; Safari,
+and so every iPhone and iPad browser, can't receive MIDI (an iPad needs a MIDI browser app such as Web
+MIDI Browser, or a pedal that types keys).
+
 ### Band sync
 
 On a service's Music Stand (signed in, or from the public link), one musician opens the menu and taps

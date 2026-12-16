@@ -6,6 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Bone } from "@/components/Skeleton";
 import { beatsPerBar, clockNow, reanchor, useMetronome, useTapTempo, type Anchor } from "@/components/useMetronome";
 import { useStandSync } from "@/components/useStandSync";
+import { midiSupported, useMidiPedal, type PedalSwitch } from "@/components/useMidiPedal";
 import { chordSegments, chordedText } from "@/lib/chordpro";
 import { friendlyError } from "@/lib/errors";
 import type { PcoPlan } from "@/lib/pco";
@@ -39,6 +40,8 @@ interface Prefs {
   easy: boolean;
   /** Reading guide: highlight the line being read, and dim the rest a little. */
   guide: boolean;
+  /** Listen for a MIDI foot pedal (e.g. iRig BlueBoard). */
+  midi: boolean;
   /** Turning pages: repeat a part's name at the top of a column or page it carries on into. */
   contHeads: boolean;
   /** Moves this device's click earlier (−) or later (+), in ms, to line up by ear (e.g. Bluetooth delay). */
@@ -63,6 +66,7 @@ const defaultPrefs = (): Prefs => {
     clickNudge: 0,
     guide: false,
     contHeads: true,
+    midi: false,
   };
 };
 /** The solo stand (one song from the editor) keeps its own settings, starting side by side. */
@@ -572,6 +576,15 @@ export default function MusicStand({
     [paged, page, pages, go, index],
   );
 
+  // MIDI foot pedal: A previous page, B next page, C previous song, D next song.
+  const pedalPress = useRef<(s: PedalSwitch) => void>(() => {});
+  pedalPress.current = (s) => {
+    if (s === "A") turn(-1);
+    else if (s === "B") turn(1);
+    else if (s === "C") go(index - 1);
+    else go(index + 1);
+  };
+  const pedal = useMidiPedal(Boolean(prefs?.midi), (s) => pedalPress.current(s));
   const guideKeys = useRef(false);
   const guideStep = useRef<(d: 1 | -1) => void>(() => {});
   // Arrow keys / Page keys turn pages, then change songs.
@@ -1707,6 +1720,34 @@ export default function MusicStand({
                 }}
               />
               <Toggle label="Keep screen awake" on={prefs.awake} onChange={(v) => setPrefs({ awake: v })} />
+              <Toggle label="MIDI foot pedal (e.g. iRig BlueBoard)" on={prefs.midi} onChange={(v) => setPrefs({ midi: v })} />
+              {prefs.midi && (
+                <div className="-mt-1 space-y-1 pb-1.5 text-xs text-muted">
+                  {pedal.status === "unsupported" || !midiSupported() ? (
+                    <p>
+                      This browser can&apos;t hear MIDI pedals. Chrome or Edge on a computer or Android can. On iPad and iPhone, no browser
+                      can (Apple doesn&apos;t allow it); there, a pedal that types arrow keys works, or a MIDI browser app such as Web MIDI
+                      Browser.
+                    </p>
+                  ) : pedal.status === "denied" ? (
+                    <p>MIDI was blocked for this page. Allow it in the browser&apos;s site settings, then turn this off and on.</p>
+                  ) : pedal.status === "asking" ? (
+                    <p>Allow MIDI when the browser asks.</p>
+                  ) : (
+                    <>
+                      <p>
+                        {pedal.devices.length
+                          ? `Listening to ${pedal.devices.join(", ")}.`
+                          : "No MIDI device yet. Switch the pedal on and pair it (on a computer, in its Bluetooth MIDI settings)."}
+                      </p>
+                      <p>
+                        A ‹ page · B page › · C ‹ song · D song ›
+                        {pedal.last && <b className="ml-1 text-foreground">· pressed {pedal.last}</b>}
+                      </p>
+                    </>
+                  )}
+                </div>
+              )}
               {full.supported ? (
                 <Toggle label="Full screen" on={full.on} onChange={full.toggle} />
               ) : (
