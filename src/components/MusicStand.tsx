@@ -6,7 +6,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Bone } from "@/components/Skeleton";
 import { beatsPerBar, clockNow, reanchor, useMetronome, useTapTempo, type Anchor } from "@/components/useMetronome";
 import { useStandSync } from "@/components/useStandSync";
-import { midiSupported, useMidiPedal, type PedalSwitch } from "@/components/useMidiPedal";
+import { midiSupported, NO_PEDAL, useMidiPedal, type PedalSwitch } from "@/components/useMidiPedal";
+import PedalSimulator from "@/components/PedalSimulator";
 import { chordSegments, chordedText } from "@/lib/chordpro";
 import { friendlyError } from "@/lib/errors";
 import type { PcoPlan } from "@/lib/pco";
@@ -42,6 +43,10 @@ interface Prefs {
   guide: boolean;
   /** Listen for a MIDI foot pedal (e.g. iRig BlueBoard). */
   midi: boolean;
+  /** The MIDI device that is the pedal ("" = one named like a pedal; "-" = none). Others are ignored. */
+  midiDevice: string;
+  /** Show the on-screen pedal simulator. */
+  pedalSim: boolean;
   /** Turning pages: repeat a part's name at the top of a column or page it carries on into. */
   contHeads: boolean;
   /** Moves this device's click earlier (−) or later (+), in ms, to line up by ear (e.g. Bluetooth delay). */
@@ -67,6 +72,8 @@ const defaultPrefs = (): Prefs => {
     guide: false,
     contHeads: true,
     midi: false,
+    pedalSim: false,
+    midiDevice: "",
   };
 };
 /** The solo stand (one song from the editor) keeps its own settings, starting side by side. */
@@ -584,7 +591,7 @@ export default function MusicStand({
     else if (s === "C") go(index - 1);
     else go(index + 1);
   };
-  const pedal = useMidiPedal(Boolean(prefs?.midi), (s) => pedalPress.current(s));
+  const pedal = useMidiPedal(Boolean(prefs?.midi), prefs?.midiDevice ?? "", (s) => pedalPress.current(s));
   const guideKeys = useRef(false);
   const guideStep = useRef<(d: 1 | -1) => void>(() => {});
   // Arrow keys / Page keys turn pages, then change songs.
@@ -1451,6 +1458,8 @@ export default function MusicStand({
         </footer>
       )}
 
+      {prefs?.pedalSim && <PedalSimulator send={pedal.simulate} log={pedal.log} onClose={() => setPrefs({ pedalSim: false })} />}
+
       {/* Setlist and settings drawer */}
       {drawer && prefs && (
         <>
@@ -1721,6 +1730,14 @@ export default function MusicStand({
               />
               <Toggle label="Keep screen awake" on={prefs.awake} onChange={(v) => setPrefs({ awake: v })} />
               <Toggle label="MIDI foot pedal (e.g. iRig BlueBoard)" on={prefs.midi} onChange={(v) => setPrefs({ midi: v })} />
+              <Toggle
+                label="Pedal simulator (an on-screen BlueBoard)"
+                on={prefs.pedalSim}
+                onChange={(v) => {
+                  setPrefs({ pedalSim: v });
+                  if (v) setDrawer(false);
+                }}
+              />
               {prefs.midi && (
                 <div className="-mt-1 space-y-1 pb-1.5 text-xs text-muted">
                   {pedal.status === "unsupported" || !midiSupported() ? (
@@ -1735,11 +1752,32 @@ export default function MusicStand({
                     <p>Allow MIDI when the browser asks.</p>
                   ) : (
                     <>
-                      <p>
-                        {pedal.devices.length
-                          ? `Listening to ${pedal.devices.join(", ")}.`
-                          : "No MIDI device yet. Switch the pedal on and pair it (on a computer, in its Bluetooth MIDI settings)."}
-                      </p>
+                      {pedal.devices.length ? (
+                        <>
+                          <label className="flex items-center justify-between gap-2 text-sm text-foreground">
+                            Pedal
+                            <select
+                              className="input w-auto max-w-[60%] py-1 text-sm"
+                              value={pedal.active ?? NO_PEDAL}
+                              onChange={(e) => setPrefs({ midiDevice: e.target.value })}
+                            >
+                              <option value={NO_PEDAL}>None</option>
+                              {pedal.devices.map((d) => (
+                                <option key={d} value={d}>
+                                  {d}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <p>
+                            {pedal.active
+                              ? `Only ${pedal.active} turns pages. Other MIDI devices, like a keyboard, are ignored and left free for other apps.`
+                              : "Choose which device is the pedal. The others, like a keyboard, are ignored."}
+                          </p>
+                        </>
+                      ) : (
+                        <p>No MIDI device yet. Switch the pedal on and pair it (on a computer, in its Bluetooth MIDI settings).</p>
+                      )}
                       <p>
                         A ‹ page · B page › · C ‹ song · D song ›
                         {pedal.last && <b className="ml-1 text-foreground">· pressed {pedal.last}</b>}

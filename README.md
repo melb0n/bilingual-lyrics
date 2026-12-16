@@ -245,6 +245,15 @@ which covers the BlueBoard's factory modes. MIDI needs Chrome or Edge on a compu
 and so every iPhone and iPad browser, can't receive MIDI (an iPad needs a MIDI browser app such as Web
 MIDI Browser, or a pedal that types keys).
 
+Only the pedal is listened to. A device named like a pedal (BlueBoard, AirTurn, "foot", "pedal"…) is
+picked automatically, or choose it under **Pedal** in the menu. Every other MIDI device, such as a
+keyboard, is left closed: playing it never turns a page, and other music apps keep it to themselves.
+The stand never sends MIDI.
+
+**Pedal simulator** (in the menu) puts an on-screen BlueBoard at the bottom of the stand. Pick what its
+switches send (notes, CC or Program Change) and tap A–D to try the pedal mapping without hardware, on
+any device. Its log also shows the bytes a real pedal sends, which helps when setting up a new pedal.
+
 ### Band sync
 
 On a service's Music Stand (signed in, or from the public link), one musician opens the menu and taps
